@@ -6,6 +6,7 @@
 #include <stdexcept>
 #include "RgaUtils.h"
 #include "dma_alloc.h"  // 重点检查这一行
+#include <cstring>
 using namespace std;
 LetterboxResult letterbox(
     const Mat& image,
@@ -69,6 +70,8 @@ LetterboxResult letterbox(
 
 
 // ==================== RGA预处理 ====================
+// ==================== RGA预处理 ====================
+
 // 构造函数
 RGAPreprocessor::RGAPreprocessor(
     int target_w,
@@ -77,16 +80,70 @@ RGAPreprocessor::RGAPreprocessor(
       target_h_(target_h)
 {
     if (target_w_ <= 0 || target_h_ <= 0)
+    {
         throw std::invalid_argument("Invalid target size");
+    }
 }
 
 // 析构函数
 RGAPreprocessor::~RGAPreprocessor()
 {
+    // 解除 RKNN 共享内存绑定
+    release_output();
+
+    // 释放内部 CMA 缓冲区
     release();
 }
 
-// 初始化DMA缓冲区
+// 绑定外部 RKNN 输入内存
+void RGAPreprocessor::bind_output(
+    int fd,
+    uint32_t size)
+{
+    // 检查外部内存
+    if (fd < 0 ||
+        size < static_cast<uint32_t>(
+            target_w_ * target_h_ * 3))
+    {
+        throw std::runtime_error("Invalid output DMA buffer");
+    }
+
+    // 先导入新的共享内存
+    rga_buffer_handle_t handle =
+        importbuffer_fd(fd, size);
+
+    if (!handle)
+    {
+        throw std::runtime_error("Import RKNN memory failed");
+    }
+
+    // 封装为 RGA 图像
+    rga_buffer_t image = wrapbuffer_handle(
+        handle,
+        target_w_,
+        target_h_,
+        RK_FORMAT_RGB_888);
+
+    // 解除旧的共享内存绑定
+    release_output();
+
+    rknn_handle_ = handle;
+    rknn_image_ = image;
+}
+
+// 解除外部共享内存绑定
+void RGAPreprocessor::release_output()
+{
+    if (rknn_handle_)
+    {
+        releasebuffer_handle(rknn_handle_);
+        rknn_handle_ = 0;
+    }
+
+    rknn_image_ = rga_buffer_t{};
+}
+
+// 初始化内部 DMA 缓冲区
 void RGAPreprocessor::init_buffer(
     DMABuffer &buffer,
     int width,
@@ -95,17 +152,17 @@ void RGAPreprocessor::init_buffer(
 {
     buffer.size = width * height * 3;
 
-    // 申请CMA内存
+    // 申请 CMA 内存
     if (dma_buf_alloc(
             RV1106_CMA_HEAP_PATH,
             buffer.size,
             &buffer.fd,
-            &buffer.data) < 0)
+            &buffer.data) != 0)
     {
         throw std::runtime_error("Allocate CMA failed");
     }
 
-    // 导入DMA-BUF
+    // 导入 DMA-BUF
     buffer.handle = importbuffer_fd(
         buffer.fd,
         buffer.size);
@@ -116,7 +173,7 @@ void RGAPreprocessor::init_buffer(
         throw std::runtime_error("Import DMA buffer failed");
     }
 
-    // 封装RGA图像
+    // 封装 RGA 图像
     buffer.image = wrapbuffer_handle(
         buffer.handle,
         width,
@@ -124,18 +181,18 @@ void RGAPreprocessor::init_buffer(
         format);
 }
 
-// 释放单个DMA缓冲区
+// 释放单个内部 DMA 缓冲区
 void RGAPreprocessor::release_buffer(
     DMABuffer &buffer)
 {
-    // 先释放RGA句柄
+    // 释放 RGA 句柄
     if (buffer.handle)
     {
         releasebuffer_handle(buffer.handle);
     }
 
-    // 再释放DMA内存
-    if (buffer.fd >= 0)
+    // 释放自己申请的 DMA 内存
+    if (buffer.fd >= 0 && buffer.data)
     {
         dma_buf_free(
             buffer.size,
@@ -146,10 +203,9 @@ void RGAPreprocessor::release_buffer(
     buffer = DMABuffer{};
 }
 
-// 释放全部缓冲区
+// 释放内部 CMA 缓冲区
 void RGAPreprocessor::release()
 {
-    release_buffer(rgb_buffer_);
     release_buffer(resize_rgb_buffer_);
     release_buffer(src_buffer_);
 
@@ -164,40 +220,33 @@ void RGAPreprocessor::prepare_buffers(
     int resize_w,
     int resize_h)
 {
-    // 输入尺寸不变，直接复用缓冲区
+    // 输入尺寸不变，直接复用
     if (src_w_ == src_w &&
         src_h_ == src_h &&
         src_buffer_.handle &&
-        resize_rgb_buffer_.handle &&
-        rgb_buffer_.handle)
+        resize_rgb_buffer_.handle)
     {
         return;
     }
 
-    // 输入尺寸变化，重新申请缓冲区
+    // 只释放内部缓冲区
+    // 不解除 RKNN 共享内存绑定
     release();
 
     try
     {
-        // 原始BGR图像
+        // 原始 BGR 图像
         init_buffer(
             src_buffer_,
             src_w,
             src_h,
             RK_FORMAT_BGR_888);
 
-        // 缩放后的RGB图像
+        // 缩放后的 RGB 图像
         init_buffer(
             resize_rgb_buffer_,
             resize_w,
             resize_h,
-            RK_FORMAT_RGB_888);
-
-        // 最终RGB图像
-        init_buffer(
-            rgb_buffer_,
-            target_w_,
-            target_h_,
             RK_FORMAT_RGB_888);
 
         src_w_ = src_w;
@@ -210,12 +259,21 @@ void RGAPreprocessor::prepare_buffers(
     }
 }
 
-// RGA Letterbox预处理
-LetterboxResult RGAPreprocessor::process(
+// RGA Letterbox 零拷贝预处理
+LetterboxInfo RGAPreprocessor::process(
     const cv::Mat &src)
 {
+    // 检查源图像
     if (src.empty() || src.type() != CV_8UC3)
+    {
         throw std::invalid_argument("Invalid source image");
+    }
+
+    // 检查是否已经绑定 RKNN 输入内存
+    if (!rknn_handle_)
+    {
+        throw std::runtime_error("Output DMA buffer is not bound");
+    }
 
     int src_w = src.cols;
     int src_h = src.rows;
@@ -231,25 +289,27 @@ LetterboxResult RGAPreprocessor::process(
     int resize_h = std::max(
         1, static_cast<int>(std::round(src_h * scale)));
 
-    // 2. 计算Padding参数
+    // 2. 计算 Padding 参数
     int left = (target_w_ - resize_w) / 2;
     int right = target_w_ - resize_w - left;
 
     int top = (target_h_ - resize_h) / 2;
     int bottom = target_h_ - resize_h - top;
 
-    // 3. 初始化或复用DMA缓冲区
+    // 3. 初始化或复用内部 DMA 缓冲区
     prepare_buffers(
         src_w,
         src_h,
         resize_w,
         resize_h);
 
-    // 4. 开始CPU访问输入DMA内存
-    if (dma_sync_device_to_cpu(src_buffer_.fd) < 0)
-        throw std::runtime_error("Input sync failed");
+    // 4. 开始 CPU 访问源 DMA 内存
+    if (dma_sync_device_to_cpu(src_buffer_.fd) != 0)
+    {
+        throw std::runtime_error("Input sync START failed");
+    }
 
-    // 5. 将原始图像拷贝到DMA内存
+    // 5. 将原始图像复制到 CMA 内存
     if (src.isContinuous())
     {
         memcpy(
@@ -259,7 +319,7 @@ LetterboxResult RGAPreprocessor::process(
     }
     else
     {
-        // 非连续图像逐行拷贝
+        // 非连续图像逐行复制
         auto *dst = static_cast<unsigned char *>(
             src_buffer_.data);
 
@@ -274,60 +334,60 @@ LetterboxResult RGAPreprocessor::process(
         }
     }
 
-    // 6. 结束CPU访问
-    if (dma_sync_cpu_to_device(src_buffer_.fd) < 0)
-        throw std::runtime_error("Input sync failed");
-
-    // 7. RGA融合Resize和CvtColor
-    IM_STATUS status = imresize(
-        src_buffer_.image,
-        resize_rgb_buffer_.image);
-
-    if (status != IM_STATUS_SUCCESS)
-        throw std::runtime_error(imStrError(status));
-
-    // 8. RGA Padding
-    status = immakeBorder(
-        resize_rgb_buffer_.image,
-        rgb_buffer_.image,
-        top,
-        bottom,
-        left,
-        right,
-        IM_BORDER_CONSTANT,
-        0x72727272);
-
-    if (status != IM_STATUS_SUCCESS)
-        throw std::runtime_error(imStrError(status));
-
-    // 9. 开始CPU访问输出DMA内存
-    if (dma_sync_device_to_cpu(rgb_buffer_.fd) < 0)
-        throw std::runtime_error("Output sync failed");
-
-    cv::Mat rgb;
-
-    try
+    // 6. 结束 CPU 访问
+    if (dma_sync_cpu_to_device(src_buffer_.fd) != 0)
     {
-        // 封装DMA内存
-        cv::Mat dma_rgb(
-            target_h_,
-            target_w_,
-            CV_8UC3,
-            rgb_buffer_.data);
-
-        // 复制到独立的CPU内存
-        rgb = dma_rgb.clone();
-    }
-    catch (...)
-    {
-        dma_sync_cpu_to_device(rgb_buffer_.fd);
-        throw;
+        throw std::runtime_error("Input sync END failed");
     }
 
-    // 10. 结束CPU访问
-    if (dma_sync_cpu_to_device(rgb_buffer_.fd) < 0)
-        throw std::runtime_error("Output sync failed");
+    IM_STATUS status;
 
-    // 11. 返回预处理结果
-    return {rgb, scale, left, top};
+    // 7. 判断是否需要 Padding
+    if (left == 0 && right == 0 &&
+        top == 0 && bottom == 0)
+    {
+        // 不需要 Padding
+        // Resize + CvtColor 直接写入 RKNN 内存
+        status = imresize(
+            src_buffer_.image,
+            rknn_image_);
+
+        if (status != IM_STATUS_SUCCESS)
+        {
+            throw std::runtime_error(imStrError(status));
+        }
+    }
+    else
+    {
+        // 需要 Padding
+        // Resize + CvtColor
+        status = imresize(
+            src_buffer_.image,
+            resize_rgb_buffer_.image);
+
+        if (status != IM_STATUS_SUCCESS)
+        {
+            throw std::runtime_error(imStrError(status));
+        }
+
+        // 8. Padding 直接写入 RKNN 共享内存
+        status = immakeBorder(
+            resize_rgb_buffer_.image,
+            rknn_image_,
+            top,
+            bottom,
+            left,
+            right,
+            IM_BORDER_CONSTANT,
+            0x72727272);
+
+        if (status != IM_STATUS_SUCCESS)
+        {
+            throw std::runtime_error(imStrError(status));
+        }
+    }
+
+    // 9. 不再读取或复制 RKNN 输入内存
+    // 只返回后处理需要的坐标信息
+    return {scale, left, top};
 }

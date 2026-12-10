@@ -27,10 +27,14 @@ public:
     vector<float> get_output(uint32_t index)const;
 
 
+    // 获取输入张量内存（不转移内存所有权）
+    const rknn_tensor_mem *get_input_mem() const;
 
+    // 执行零拷贝推理
+    InferenceTime infer_zero_copy();
 
 private:
-    rknn_context ctx_;
+    rknn_context ctx_ = 0;
 
     // 模型输入输出数量
     rknn_input_output_num io_num_{};

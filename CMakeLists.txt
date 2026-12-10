@@ -61,3 +61,6 @@ target_link_libraries(luckfox_yolo PRIVATE
 
 # 添加RGA测试模块
 add_subdirectory(tests/rga)
+
+# 添加零拷贝测试模块
+add_subdirectory(tests/zero_copy)

@@ -7,81 +7,62 @@
 #include <iostream>
 #include <chrono>
 
-FaceDetector::FaceDetector(const string &model_path, float conf_threshold, float iou_threshold):
-    engine_(model_path),
-    conf_threshold_(conf_threshold),
-    iou_threshold_(iou_threshold)
-{}
+FaceDetector::FaceDetector(
+    const string &model_path,
+    float conf_threshold,
+    float iou_threshold)
+    : engine_(model_path),
+      conf_threshold_(conf_threshold),
+      iou_threshold_(iou_threshold)
+{
+    // 获取 RKNN 输入张量内存
+    const auto *mem = engine_.get_input_mem();
+
+    // 将 RKNN 输入内存绑定到 RGA 预处理模块
+    preprocessor_.bind_output(mem->fd, mem->size);
+}
 
 vector<Detection> FaceDetector::detect(const cv::Mat &image)
 {
-//检查原始图像是否为空
+    // 检查原始图像
     if (image.empty())
     {
         throw runtime_error("image is empty");
     }
-    using Clock = std::chrono::steady_clock;
 
-    using Milliseconds = std::chrono::duration<double, std::milli>;
+    using Clock = std::chrono::steady_clock;
+    using Milliseconds =
+        std::chrono::duration<double, std::milli>;
 
     auto t0 = Clock::now();
 
-
-
-
-
-    // 图像预处理
-    // auto result = letterbox(image, input_w_, input_h_);
-    LetterboxResult result = preprocessor_.process(image);
-
+    // 1. RGA 零拷贝预处理
+    // 直接将预处理结果写入 RKNN 输入内存
+    LetterboxInfo result = preprocessor_.process(image);
 
     auto t1 = Clock::now();
 
-    // // 保存预处理后的 RGB 图像原始数据
-    // ofstream file("input_cpp.bin", ios::binary);
+    // 2. 执行 NPU 推理
+    // 不再执行输入内存拷贝
+    InferenceTime inference_time = engine_.infer_zero_copy();
 
-    // file.write(
-    //     reinterpret_cast<const char*>(result.image.data),
-    //     result.image.total() * result.image.elemSize()
-    // );
-
-    // file.close();
-
-    // 执行NPU
-    InferenceTime inference_time = engine_.infer(result.image);
     auto t2 = Clock::now();
 
-
-
-
-    //获取反量化的坐标
+    // 3. 获取反量化后的输出
     auto boxes = engine_.get_output(0);
-
-    //获取反量化的置信度
     auto scores = engine_.get_output(1);
 
     auto t3 = Clock::now();
 
-    // // 保存反量化后的坐标数据
-    // ofstream box_file("boxes_cpp.bin", ios::binary);
-    // box_file.write(
-    //     reinterpret_cast<const char*>(boxes.data()),
-    //     boxes.size() * sizeof(float)
-    // );
-    // box_file.close();
-
-    // // 保存反量化后的置信度数据
-    // ofstream score_file("scores_cpp.bin", ios::binary);
-    // score_file.write(
-    //     reinterpret_cast<const char*>(scores.data()),
-    //     scores.size() * sizeof(float)
-    // );
-    // score_file.close();
-
-
-
-    // 执行后处理
-    auto detections = postprocess(boxes, scores,result,image.cols, image.rows, conf_threshold_, iou_threshold_);
+    // 4. 执行后处理
+    auto detections = postprocess(
+        boxes,
+        scores,
+        result,
+        image.cols,
+        image.rows,
+        conf_threshold_,
+        iou_threshold_);
 
     auto t4 = Clock::now();
 
@@ -92,7 +73,6 @@ vector<Detection> FaceDetector::detect(const cv::Mat &image)
     time_.dequantize_ms = Milliseconds(t3 - t2).count();
     time_.postprocess_ms = Milliseconds(t4 - t3).count();
     time_.total_ms = Milliseconds(t4 - t0).count();
-
 
     return detections;
 }
