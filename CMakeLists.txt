@@ -12,10 +12,14 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 # 第三方库
 set(THIRD_PARTY_DIR ${PROJECT_SOURCE_DIR}/third_party)
 
-
 #opencv
 
 set(OpenCV_DIR ${THIRD_PARTY_DIR}/opencv-linux-armhf/lib/cmake/opencv5)
+
+# media
+set(MEDIA_DIR ${THIRD_PARTY_DIR}/media)
+
+
 
 find_package(OpenCV REQUIRED COMPONENTS NO_CMAKE_FIND_ROOT_PATH )
 
@@ -64,3 +68,6 @@ add_subdirectory(tests/rga)
 
 # 添加零拷贝测试模块
 add_subdirectory(tests/zero_copy)
+
+# 添加视频测试模块
+add_subdirectory(tests/video)
