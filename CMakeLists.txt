@@ -23,6 +23,9 @@ find_package(OpenCV REQUIRED COMPONENTS NO_CMAKE_FIND_ROOT_PATH )
 # RKNN Runtime
 set(RKNN_DIR ${THIRD_PARTY_DIR}/rknpu2)
 
+# RGA
+set(RGA_DIR ${THIRD_PARTY_DIR}/rga)
+
 # 创建可执行文件
 add_executable(luckfox_yolo
     apps/main.cc
@@ -30,6 +33,7 @@ add_executable(luckfox_yolo
     src/preprocess.cc
     src/postprocess.cc
     src/face_detector.cc
+    ${RGA_DIR}/src/dma_alloc.cpp
 )
 # 关闭 GCC ABI 参数传递兼容性提示
 target_compile_options(luckfox_yolo PRIVATE
@@ -41,20 +45,19 @@ target_include_directories(luckfox_yolo PRIVATE
     ${PROJECT_SOURCE_DIR}/include
     ${OpenCV_INCLUDE_DIRS}
     ${RKNN_DIR}/include
+    ${RGA_DIR}/include
 )
 
 # 链接第三方库
 target_link_libraries(luckfox_yolo PRIVATE
     ${OpenCV_LIBS}
     ${RKNN_DIR}/lib/librknnmrt.so
+    ${RGA_DIR}/lib/librga.so
     pthread
     dl
     m
 )
 
-
-# RGA第三方库路径
-set(RGA_DIR ${THIRD_PARTY_DIR}/rga)
 
 # 添加RGA测试模块
 add_subdirectory(tests/rga)

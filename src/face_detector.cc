@@ -31,7 +31,8 @@ vector<Detection> FaceDetector::detect(const cv::Mat &image)
 
 
     // 图像预处理
-    auto result = letterbox(image, input_w_, input_h_);
+    // auto result = letterbox(image, input_w_, input_h_);
+    LetterboxResult result = preprocessor_.process(image);
 
 
     auto t1 = Clock::now();

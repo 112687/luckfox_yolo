@@ -51,6 +51,9 @@ private:
     int input_w_ = 320;       // 模型输入宽度
     int input_h_ = 320;       // 模型输入高度
 
+    // RGA预处理对象
+    RGAPreprocessor preprocessor_{320, 320};
+
 };
 
 #endif
