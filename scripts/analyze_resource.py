@@ -4,7 +4,7 @@ import matplotlib.pyplot as plt
 import pandas as pd
 
 # 资源采样文件
-CSV_PATH = Path("results/profiling/resource_zero_copy.csv")
+CSV_PATH = Path("results/profiling/resource_video_zero_copy.csv")
 
 # 结果保存目录
 OUTPUT_DIR = Path("results/profiling")
@@ -69,7 +69,7 @@ plt.grid(alpha=0.3)
 plt.tight_layout()
 
 
-plt.savefig(OUTPUT_DIR / "cpu_usage_zero_copy.png", dpi=300)
+plt.savefig(OUTPUT_DIR / "cpu_usage_video_zero_copy.png", dpi=300)
 plt.close()
 
 plt.figure(figsize=(10, 4))
@@ -86,7 +86,7 @@ plt.grid(alpha=0.3)
 plt.tight_layout()
 
 
-plt.savefig(OUTPUT_DIR / "memory_usage_zero_copy.png", dpi=300)
+plt.savefig(OUTPUT_DIR / "memory_usage_video_zero_copy.png", dpi=300)
 plt.close()
 
 plt.figure(figsize=(10, 4))
@@ -108,7 +108,7 @@ plt.grid(alpha=0.3)
 plt.tight_layout()
 
 
-plt.savefig(OUTPUT_DIR / "npu_usage_zero_copy.png", dpi=300)
+plt.savefig(OUTPUT_DIR / "npu_usage_video_zero_copy.png", dpi=300)
 plt.close()
 
 print("Resource visualization completed!")

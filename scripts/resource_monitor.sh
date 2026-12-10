@@ -6,7 +6,8 @@
 # 
 #后台自动benchmark
 
-./luckfox_yolo > benchmark.log  2>&1 &
+# ./luckfox_yolo > benchmark.log  2>&1 &
+./tests/video/test_video_zero_copy &
 
 PID=$!
 
@@ -14,7 +15,7 @@ echo "Monitoring PID $PID"
 
 #初始化csv
 
-echo "Time,CPU_Ticks,RSS_kB,HWM_kB,NPU_Load" > resource.csv
+echo "Time,CPU_Ticks,RSS_kB,HWM_kB,NPU_Load" > results/profiling/resource_video_zero_copy.csv
 
 #程序运行期间每秒一次采样
 while [ -r /proc/$PID/status ]
@@ -34,7 +35,7 @@ do
 
     # 保存采样数据
     if [ -n "$CPU" ] && [ -n "$RSS" ] && [ -n "$HWM" ]; then
-        echo "$(date +%s),$CPU,$RSS,$HWM,$NPU" >> resource.csv
+        echo "$(date +%s),$CPU,$RSS,$HWM,$NPU" >> results/profiling/resource_video_zero_copy.csv
     fi
 sleep 1
 done
