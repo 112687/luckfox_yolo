@@ -38,6 +38,9 @@ add_executable(luckfox_yolo
     src/postprocess.cc
     src/face_detector.cc
     ${RGA_DIR}/src/dma_alloc.cpp
+    src/video_capture.cc
+    src/video_encoder.cc
+    src/rtsp_server.cc
 )
 # 关闭 GCC ABI 参数传递兼容性提示
 target_compile_options(luckfox_yolo PRIVATE
@@ -50,6 +53,14 @@ target_include_directories(luckfox_yolo PRIVATE
     ${OpenCV_INCLUDE_DIRS}
     ${RKNN_DIR}/include
     ${RGA_DIR}/include
+    ${MEDIA_DIR}/include
+    ${MEDIA_DIR}/include/rkaiq
+    ${MEDIA_DIR}/include/rkaiq/uAPI2
+    ${MEDIA_DIR}/include/rkaiq/common
+    ${MEDIA_DIR}/include/rkaiq/algos
+    ${MEDIA_DIR}/include/rkaiq/xcore
+    ${MEDIA_DIR}/include/rkaiq/iq_parser
+    ${MEDIA_DIR}/include/rkaiq/iq_parser_v2
 )
 
 # 链接第三方库
@@ -57,12 +68,17 @@ target_link_libraries(luckfox_yolo PRIVATE
     ${OpenCV_LIBS}
     ${RKNN_DIR}/lib/librknnmrt.so
     ${RGA_DIR}/lib/librga.so
+    ${MEDIA_DIR}/lib/librockit.so
+    ${MEDIA_DIR}/lib/librkaiq.so
+    ${MEDIA_DIR}/lib/librtsp.a
     pthread
     dl
     m
 )
 
-
+target_link_options(luckfox_yolo PRIVATE
+    "-Wl,-rpath-link,${MEDIA_DIR}/lib"
+)
 # 添加RGA测试模块
 add_subdirectory(tests/rga)
 

@@ -6,6 +6,8 @@
 #include <fstream>
 #include <iostream>
 #include <chrono>
+#include <chrono>
+#include <stdexcept>
 
 FaceDetector::FaceDetector(
     const string &model_path,
@@ -22,57 +24,77 @@ FaceDetector::FaceDetector(
     preprocessor_.bind_output(mem->fd, mem->size);
 }
 
-vector<Detection> FaceDetector::detect(const cv::Mat &image)
+std::vector<Detection> FaceDetector::detect(
+    const cv::Mat &image)
 {
-    // 检查原始图像
     if (image.empty())
     {
-        throw runtime_error("image is empty");
+        throw std::invalid_argument("Empty input image");
     }
 
-    using Clock = std::chrono::steady_clock;
-    using Milliseconds =
-        std::chrono::duration<double, std::milli>;
+    auto t0 = std::chrono::steady_clock::now();
 
-    auto t0 = Clock::now();
+    // RGA 静态图片预处理
+    LetterboxInfo info = preprocessor_.process(image);
 
-    // 1. RGA 零拷贝预处理
-    // 直接将预处理结果写入 RKNN 输入内存
-    LetterboxInfo result = preprocessor_.process(image);
+    auto t1 = std::chrono::steady_clock::now();
 
-    auto t1 = Clock::now();
+    // 记录预处理耗时
+    time_.preprocess_ms =
+        std::chrono::duration<double, std::milli>(
+            t1 - t0
+        ).count();
 
-    // 2. 执行 NPU 推理
-    // 不再执行输入内存拷贝
-    InferenceTime inference_time = engine_.infer_zero_copy();
-
-    auto t2 = Clock::now();
-
-    // 3. 获取反量化后的输出
-    auto boxes = engine_.get_output(0);
-    auto scores = engine_.get_output(1);
-
-    auto t3 = Clock::now();
-
-    // 4. 执行后处理
-    auto detections = postprocess(
-        boxes,
-        scores,
-        result,
+    // 执行推理和后处理
+    auto detections = inference(
+        info,
         image.cols,
-        image.rows,
-        conf_threshold_,
-        iou_threshold_);
+        image.rows
+    );
 
-    auto t4 = Clock::now();
+    auto t2 = std::chrono::steady_clock::now();
 
-    // 5. 保存各阶段耗时
-    time_.preprocess_ms = Milliseconds(t1 - t0).count();
-    time_.copy_ms = inference_time.copy_ms;
-    time_.inference_ms = inference_time.inference_ms;
-    time_.dequantize_ms = Milliseconds(t3 - t2).count();
-    time_.postprocess_ms = Milliseconds(t4 - t3).count();
-    time_.total_ms = Milliseconds(t4 - t0).count();
+    // 记录完整检测耗时
+    time_.total_ms =
+        std::chrono::duration<double, std::milli>(
+            t2 - t0
+        ).count();
+
+    return detections;
+}
+
+std::vector<Detection> FaceDetector::detect(
+    const VIDEO_FRAME_INFO_S &frame)
+{
+    auto t0 = std::chrono::steady_clock::now();
+
+    const auto &vf = frame.stVFrame;
+
+    // RGA 视频零拷贝预处理
+    LetterboxInfo info = preprocessor_.process(frame);
+
+    auto t1 = std::chrono::steady_clock::now();
+
+    // 记录预处理耗时
+    time_.preprocess_ms =
+        std::chrono::duration<double, std::milli>(
+            t1 - t0
+        ).count();
+
+    // 执行推理和后处理
+    auto detections = inference(
+        info,
+        vf.u32Width,
+        vf.u32Height
+    );
+
+    auto t2 = std::chrono::steady_clock::now();
+
+    // 记录完整检测耗时
+    time_.total_ms =
+        std::chrono::duration<double, std::milli>(
+            t2 - t0
+        ).count();
 
     return detections;
 }
@@ -103,4 +125,53 @@ void FaceDetector::draw(cv::Mat &image, const vector<Detection> &detections) con
 const DetectionTime &FaceDetector::get_time() const
 {
     return time_;
+}
+
+std::vector<Detection> FaceDetector::inference(
+    const LetterboxInfo &info,
+    int original_w,
+    int original_h)
+{
+    // 1. NPU 零拷贝推理
+    InferenceTime inference_time =
+        engine_.infer_zero_copy();
+
+    auto t0 = std::chrono::steady_clock::now();
+
+    // 2. 获取模型输出并反量化
+    auto boxes = engine_.get_output(0);
+    auto scores = engine_.get_output(1);
+
+    auto t1 = std::chrono::steady_clock::now();
+
+    // 3. YOLO 后处理
+    auto detections = postprocess(
+        boxes,
+        scores,
+        info,
+        original_w,
+        original_h,
+        conf_threshold_,
+        iou_threshold_
+    );
+
+    auto t2 = std::chrono::steady_clock::now();
+
+    // 4. 记录各阶段耗时
+    time_.copy_ms = inference_time.copy_ms;
+
+    time_.inference_ms =
+        inference_time.inference_ms;
+
+    time_.dequantize_ms =
+        std::chrono::duration<double, std::milli>(
+            t1 - t0
+        ).count();
+
+    time_.postprocess_ms =
+        std::chrono::duration<double, std::milli>(
+            t2 - t1
+        ).count();
+
+    return detections;
 }

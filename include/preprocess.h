@@ -5,6 +5,11 @@
 #include <opencv2/opencv.hpp>
 #include "im2d.hpp"
 #include <cstdint>
+
+#include "rk_mpi_vi.h"
+#include "rk_mpi_mb.h"
+
+
 using namespace cv;
 
 // 保存 Letterbox 预处理结果
@@ -50,6 +55,9 @@ public:
     // 零拷贝预处理
     LetterboxInfo process(const cv::Mat &src);
 
+    // NV12 视频帧零拷贝预处理
+    LetterboxInfo process(const VIDEO_FRAME_INFO_S &frame);
+
 private:
     // DMA 缓冲区
     struct DMABuffer
@@ -84,7 +92,14 @@ private:
 
     // 解除外部共享内存绑定
     void release_output();
+    // 视频预处理的中间缓冲区
+    DMABuffer video_resize_buffer_;
 
+    int video_resize_w_ = 0;
+    int video_resize_h_ = 0;
+
+    // 准备视频预处理中间缓冲区
+    void prepare_video_buffer(int width, int height);
 private:
     int target_w_;
     int target_h_;

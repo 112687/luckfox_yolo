@@ -7,6 +7,10 @@
 #include "RgaUtils.h"
 #include "dma_alloc.h"  // 重点检查这一行
 #include <cstring>
+#include <algorithm>
+#include <cmath>
+#include <stdexcept>
+#include <cstddef>
 using namespace std;
 LetterboxResult letterbox(
     const Mat& image,
@@ -88,6 +92,7 @@ RGAPreprocessor::RGAPreprocessor(
 // 析构函数
 RGAPreprocessor::~RGAPreprocessor()
 {
+    release_buffer(video_resize_buffer_);
     // 解除 RKNN 共享内存绑定
     release_output();
 
@@ -141,6 +146,43 @@ void RGAPreprocessor::release_output()
     }
 
     rknn_image_ = rga_buffer_t{};
+}
+
+void RGAPreprocessor::prepare_video_buffer(
+    int width,
+    int height)
+{
+    // 尺寸不变时直接复用缓冲区
+    if (video_resize_buffer_.handle &&
+        video_resize_w_ == width &&
+        video_resize_h_ == height)
+    {
+        return;
+    }
+
+    release_buffer(video_resize_buffer_);
+
+    video_resize_w_ = 0;
+    video_resize_h_ = 0;
+
+    try
+    {
+        // 分配 RGB888 中间缓冲区
+        init_buffer(
+            video_resize_buffer_,
+            width,
+            height,
+            RK_FORMAT_RGB_888
+        );
+
+        video_resize_w_ = width;
+        video_resize_h_ = height;
+    }
+    catch (...)
+    {
+        release_buffer(video_resize_buffer_);
+        throw;
+    }
 }
 
 // 初始化内部 DMA 缓冲区
@@ -389,5 +431,197 @@ LetterboxInfo RGAPreprocessor::process(
 
     // 9. 不再读取或复制 RKNN 输入内存
     // 只返回后处理需要的坐标信息
+    return {scale, left, top};
+}
+
+LetterboxInfo RGAPreprocessor::process(
+    const VIDEO_FRAME_INFO_S &frame)
+{
+    // 检查 RKNN 输出缓冲区是否已绑定
+    if (!rknn_handle_)
+    {
+        throw std::runtime_error(
+            "RKNN input buffer is not bound"
+        );
+    }
+
+    const auto &vf = frame.stVFrame;
+
+    // 检查视频格式
+    if (vf.enPixelFormat != RK_FMT_YUV420SP ||
+        vf.enCompressMode != COMPRESS_MODE_NONE)
+    {
+        throw std::runtime_error(
+            "Unsupported video format"
+        );
+    }
+
+    int width = vf.u32Width;
+    int height = vf.u32Height;
+
+    int stride_w = vf.u32VirWidth;
+    int stride_h = vf.u32VirHeight;
+
+    // 检查 NV12 图像布局
+    if (width <= 0 ||
+        height <= 0 ||
+        stride_w < width ||
+        stride_h < height ||
+        width % 2 != 0 ||
+        height % 2 != 0 ||
+        stride_w % 2 != 0 ||
+        stride_h % 2 != 0)
+    {
+        throw std::runtime_error(
+            "Invalid video frame layout"
+        );
+    }
+
+    // 获取 VI 视频帧 DMA-BUF
+    int fd = RK_MPI_MB_Handle2Fd(vf.pMbBlk);
+
+    auto size = RK_MPI_MB_GetSize(vf.pMbBlk);
+
+    size_t required_size =
+        static_cast<size_t>(stride_w) *
+        stride_h * 3 / 2;
+
+    if (fd < 0 || size < required_size)
+    {
+        throw std::runtime_error(
+            "Invalid video DMA-BUF"
+        );
+    }
+
+    // 计算 Letterbox 缩放比例
+    float scale = std::min(
+        static_cast<float>(target_w_) / width,
+        static_cast<float>(target_h_) / height
+    );
+
+    int resize_w = static_cast<int>(
+        std::round(width * scale)
+    );
+
+    int resize_h = static_cast<int>(
+        std::round(height * scale)
+    );
+
+    if (resize_w <= 0 ||
+        resize_h <= 0 ||
+        resize_w > target_w_ ||
+        resize_h > target_h_)
+    {
+        throw std::runtime_error(
+            "Invalid resize dimensions"
+        );
+    }
+
+    // 计算 Letterbox 填充尺寸
+    int left = (target_w_ - resize_w) / 2;
+    int right = target_w_ - resize_w - left;
+
+    int top = (target_h_ - resize_h) / 2;
+    int bottom = target_h_ - resize_h - top;
+
+    bool need_padding =
+        left || right || top || bottom;
+
+    // 只有需要填充时才分配中间缓冲区
+    if (need_padding)
+    {
+        prepare_video_buffer(
+            resize_w,
+            resize_h
+        );
+    }
+
+    // 导入摄像头 DMA-BUF
+    rga_buffer_handle_t src_handle =
+        importbuffer_fd(fd, size);
+
+    if (!src_handle)
+    {
+        throw std::runtime_error(
+            "Import video DMA-BUF failed"
+        );
+    }
+
+    try
+    {
+        // 封装 NV12 视频帧
+        rga_buffer_t src = wrapbuffer_handle(
+            src_handle,
+            width,
+            height,
+            RK_FORMAT_YCbCr_420_SP,
+            stride_w,
+            stride_h
+        );
+
+        IM_STATUS ret;
+
+        if (need_padding)
+        {
+            // NV12 -> RGB888 + Resize
+            ret = imresize(
+                src,
+                video_resize_buffer_.image
+            );
+
+            if (ret != IM_STATUS_SUCCESS)
+            {
+                throw std::runtime_error(
+                    imStrError(ret)
+                );
+            }
+
+            // Padding 直接写入 RKNN 输入内存
+            ret = immakeBorder(
+                video_resize_buffer_.image,
+                rknn_image_,
+                top,
+                bottom,
+                left,
+                right,
+                IM_BORDER_CONSTANT,
+                0x72727272
+            );
+
+            if (ret != IM_STATUS_SUCCESS)
+            {
+                throw std::runtime_error(
+                    imStrError(ret)
+                );
+            }
+        }
+        else
+        {
+            // 无需填充，直接写入 RKNN 输入内存
+            ret = imresize(
+                src,
+                rknn_image_
+            );
+
+            if (ret != IM_STATUS_SUCCESS)
+            {
+                throw std::runtime_error(
+                    imStrError(ret)
+                );
+            }
+        }
+    }
+    catch (...)
+    {
+        releasebuffer_handle(src_handle);
+        throw;
+    }
+
+    // RGA 同步操作完成后释放导入句柄
+    releasebuffer_handle(src_handle);
+
+    // 不关闭 VI 管理的 FD
+    // 不在这里归还 VI 视频帧
+
     return {scale, left, top};
 }

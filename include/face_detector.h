@@ -30,8 +30,12 @@ public:
         float iou_threshold = 0.45f
     );
 
-    // 执行人脸检测
+    // 执行人脸检测   静态图片检测（原有接口）
     vector<Detection> detect(const cv::Mat& image);
+
+
+    // 视频帧检测（新增接口）
+    std::vector<Detection> detect(const VIDEO_FRAME_INFO_S &frame);
 
     // 在原始图像上绘制检测结果
     void draw(
@@ -53,6 +57,13 @@ private:
 
     // RGA预处理对象
     RGAPreprocessor preprocessor_{320, 320};
+
+    // 执行 NPU 推理、反量化和后处理
+    std::vector<Detection> inference(
+        const LetterboxInfo &info,
+        int original_w,
+        int original_h
+    );
 
 };
 

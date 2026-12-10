@@ -61,3 +61,28 @@ target_link_libraries(test_video_zero_copy PRIVATE
     dl
     m
 )
+
+
+# VI + VENC + RTSP 联合测试
+add_executable(test_rtsp
+    test_rtsp.cc
+    ${PROJECT_SOURCE_DIR}/src/video_capture.cc
+)
+
+target_include_directories(test_rtsp PRIVATE
+    ${PROJECT_SOURCE_DIR}/include
+    ${MEDIA_INCLUDE_DIRS}
+)
+
+target_link_options(test_rtsp PRIVATE
+    "-Wl,-rpath-link,${MEDIA_DIR}/lib"
+)
+
+target_link_libraries(test_rtsp PRIVATE
+    ${MEDIA_DIR}/lib/librockit.so
+    ${MEDIA_DIR}/lib/librkaiq.so
+    ${MEDIA_DIR}/lib/librtsp.a
+    pthread
+    dl
+    m
+)
