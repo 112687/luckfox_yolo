@@ -4,25 +4,33 @@
 #include <opencv2/core.hpp>
 #include <opencv2/opencv.hpp>
 #include "im2d.hpp"
-
+#include <cstdint>
 using namespace cv;
-// 保存 Letterbox 预处理的结果
+
+// 保存 Letterbox 预处理结果
 struct LetterboxResult
 {
     cv::Mat image;      // 预处理后的图像
-    float scale;        // 图像缩放比例
+    float scale;        // 缩放比例
     int pad_x;          // 左侧填充像素数
     int pad_y;          // 顶部填充像素数
 };
 
-// 等比例缩放图像，并填充至目标尺寸
-LetterboxResult letterbox(
-    const cv::Mat& image,
-    int target_w,
-    int target_h
-);
+// 保存零拷贝预处理的坐标信息
+struct LetterboxInfo
+{
+    float scale;
+    int pad_x;
+    int pad_y;
+};
 
-// RGA预处理
+// OpenCV 预处理
+LetterboxResult letterbox(
+    const cv::Mat &image,
+    int target_w,
+    int target_h);
+
+// RGA 预处理
 class RGAPreprocessor
 {
 public:
@@ -32,15 +40,18 @@ public:
 
     ~RGAPreprocessor();
 
-    // 禁止拷贝，避免资源重复释放
+    // 禁止拷贝
     RGAPreprocessor(const RGAPreprocessor &) = delete;
     RGAPreprocessor &operator=(const RGAPreprocessor &) = delete;
 
-    // RGA预处理
-    LetterboxResult process(const cv::Mat &src);
+    // 绑定外部 RKNN 输入内存
+    void bind_output(int fd, uint32_t size);
+
+    // 零拷贝预处理
+    LetterboxInfo process(const cv::Mat &src);
 
 private:
-    // DMA缓冲区
+    // DMA 缓冲区
     struct DMABuffer
     {
         int fd = -1;
@@ -68,20 +79,27 @@ private:
         int resize_w,
         int resize_h);
 
-    // 释放全部资源
+    // 释放内部 CMA 缓冲区
     void release();
+
+    // 解除外部共享内存绑定
+    void release_output();
 
 private:
     int target_w_;
     int target_h_;
 
-    // 记录当前输入图像尺寸
+    // 当前输入图像尺寸
     int src_w_ = 0;
     int src_h_ = 0;
 
-    // DMA缓冲区
+    // 自己持有的 CMA 缓冲区
     DMABuffer src_buffer_;
     DMABuffer resize_rgb_buffer_;
-    DMABuffer rgb_buffer_;
+
+    // 外部 RKNN 共享内存
+    rga_buffer_handle_t rknn_handle_ = 0;
+    rga_buffer_t rknn_image_{};
 };
+
 #endif

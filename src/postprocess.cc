@@ -2,7 +2,7 @@
 
 #include <algorithm>
 #include <vector>
-
+#include <stdexcept>
 using namespace std;
 
 vector<Detection> filter_boxes(
@@ -147,12 +147,13 @@ vector<Detection> nms(
 
 void scale_boxes(
     vector<Detection> &detections,
-    const LetterboxResult &result,
-    int original_h,
-    int original_w)
+    const LetterboxInfo &result,
+    int original_w,
+    int original_h)
 {
     // 检查缩放比和尺寸是否合法
-    if (result.scale <= 0.0f || original_h <= 0 || original_w <= 0)
+    if (result.scale <= 0.0f ||
+        original_w <= 0 || original_h <= 0)
     {
         throw runtime_error("invalid input");
     }
@@ -160,20 +161,20 @@ void scale_boxes(
     // 遍历所有检测框
     for (auto &det : detections)
     {
-        // 将检测框的坐标缩放回原始尺寸
-        // 去除letterbox的边框
+        // 去除 Padding，并还原至原始图像尺寸
         det.x1 = (det.x1 - result.pad_x) / result.scale;
         det.y1 = (det.y1 - result.pad_y) / result.scale;
         det.x2 = (det.x2 - result.pad_x) / result.scale;
         det.y2 = (det.y2 - result.pad_y) / result.scale;
 
-        // 将检测框的坐标限制在原始尺寸范围内
+        // 限制检测框坐标范围
         det.x1 = clamp(det.x1, 0.0f, static_cast<float>(original_w));
         det.y1 = clamp(det.y1, 0.0f, static_cast<float>(original_h));
         det.x2 = clamp(det.x2, 0.0f, static_cast<float>(original_w));
         det.y2 = clamp(det.y2, 0.0f, static_cast<float>(original_h));
     }
-    // 删除裁剪后宽度和高度为0的无效检测框
+
+    // 删除无效检测框
     detections.erase(
         remove_if(
             detections.begin(),
@@ -188,23 +189,25 @@ void scale_boxes(
 vector<Detection> postprocess(
     const vector<float> &boxes,
     const vector<float> &scores,
-    const LetterboxResult &result,
+    const LetterboxInfo &result,
     int original_w,
     int original_h,
     float score_threshold,
     float iou_threshold)
 {
+    // 置信度筛选及坐标格式转换
+    auto detections = filter_boxes(
+        boxes, scores, score_threshold);
 
-    /**
-     * 后处理检测框
-     * 
-     */
-    auto detections = filter_boxes(boxes, scores, score_threshold);
-
-    // 执行nms
+    // 非极大值抑制
     detections = nms(detections, iou_threshold);
-    // 缩放检测框坐标
-    scale_boxes(detections, result, original_h, original_w);
-    
+
+    // 还原检测框坐标
+    scale_boxes(
+        detections,
+        result,
+        original_w,
+        original_h);
+
     return detections;
 }

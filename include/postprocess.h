@@ -55,22 +55,18 @@ void scale_boxes(
      *
      */
     vector<Detection> &detections,
-    const LetterboxResult &result,
-    int original_h,
-    int original_w);
+    const LetterboxInfo &result,
+    int original_w,
+    int original_h);
+// 完整的后处理流程
 // 完整的后处理流程
 vector<Detection> postprocess(
-
     const vector<float> &boxes,
     const vector<float> &scores,
-    const LetterboxResult &result,
-
-    int original_h,
+    const LetterboxInfo &result,
     int original_w,
-
+    int original_h,
     float conf_threshold = 0.25f,
-    float iou_threshold = 0.45f
-
-);
+    float iou_threshold = 0.45f);
 
 #endif
