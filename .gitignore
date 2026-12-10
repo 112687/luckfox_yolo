@@ -1,0 +1,23 @@
+
+# Python缓存
+__pycache__/
+*.pyc
+
+# 数据集
+datasets/
+
+# 忽略量化分析产生的中间张量
+# 忽略量化分析生成的中间数据
+accuracy_analysis/**/golden/
+accuracy_analysis/**/simulator/
+accuracy_analysis/**/*.npy
+accuracy_analysis/**/*.npz
+
+# IDE配置
+.vscode/
+
+# 临时文件
+*.log
+
+# CMake编译产物
+build/
