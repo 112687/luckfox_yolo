@@ -4,7 +4,7 @@ import matplotlib.pyplot as plt
 import pandas as pd
 
 # 资源采样文件
-CSV_PATH = Path("results/profiling/resource.csv")
+CSV_PATH = Path("results/profiling/resource_rga.csv")
 
 # 结果保存目录
 OUTPUT_DIR = Path("results/profiling")
@@ -68,7 +68,7 @@ plt.legend()
 plt.grid(alpha=0.3)
 plt.tight_layout()
 
-plt.savefig(OUTPUT_DIR / "cpu_usage.png", dpi=300)
+plt.savefig(OUTPUT_DIR / "cpu_usage_rga.png", dpi=300)
 plt.close()
 
 plt.figure(figsize=(10, 4))
@@ -84,7 +84,7 @@ plt.legend()
 plt.grid(alpha=0.3)
 plt.tight_layout()
 
-plt.savefig(OUTPUT_DIR / "memory_usage.png", dpi=300)
+plt.savefig(OUTPUT_DIR / "memory_usage_rga.png", dpi=300)
 plt.close()
 
 plt.figure(figsize=(10, 4))
@@ -105,7 +105,7 @@ plt.legend()
 plt.grid(alpha=0.3)
 plt.tight_layout()
 
-plt.savefig(OUTPUT_DIR / "npu_usage.png", dpi=300)
+plt.savefig(OUTPUT_DIR / "npu_usage_rga.png", dpi=300)
 plt.close()
 
 print("Resource visualization completed!")
