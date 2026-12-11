@@ -86,3 +86,28 @@ target_link_libraries(test_rtsp PRIVATE
     dl
     m
 )
+
+add_executable(test_rgn
+    test_rgn.cc
+    ${PROJECT_SOURCE_DIR}/src/video_capture.cc
+    ${PROJECT_SOURCE_DIR}/src/video_encoder.cc
+    ${PROJECT_SOURCE_DIR}/src/rtsp_server.cc
+)
+
+target_include_directories(test_rgn PRIVATE
+    ${PROJECT_SOURCE_DIR}/include
+    ${MEDIA_INCLUDE_DIRS}
+)
+
+target_link_options(test_rgn PRIVATE
+    "-Wl,-rpath-link,${MEDIA_DIR}/lib"
+)
+
+target_link_libraries(test_rgn PRIVATE
+    ${MEDIA_DIR}/lib/librockit.so
+    ${MEDIA_DIR}/lib/librkaiq.so
+    ${MEDIA_DIR}/lib/librtsp.a
+    pthread
+    dl
+    m
+)
