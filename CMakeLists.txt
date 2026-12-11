@@ -41,6 +41,8 @@ add_executable(luckfox_yolo
     src/video_capture.cc
     src/video_encoder.cc
     src/rtsp_server.cc
+    src/video_overlay.cc
+    src/resource_monitor.cc
 )
 # 关闭 GCC ABI 参数传递兼容性提示
 target_compile_options(luckfox_yolo PRIVATE

@@ -14,6 +14,8 @@
 #include "video_encoder.h"
 #include "rtsp_server.h"
 #include "face_detector.h"
+#include "video_overlay.h"
+#include "resource_monitor.h"
 
 using namespace std;
 using Clock = chrono::steady_clock;
@@ -27,6 +29,10 @@ static atomic<bool> running{true};
 // 保护终端输出
 static mutex print_mutex;
 
+// AI 检测线程与推流线程共享视频帧率
+static atomic<float> video_fps{0.0f};
+
+// 信号处理函数
 void signal_handler(int)
 {
     signal_stop = 1;
@@ -35,7 +41,8 @@ void signal_handler(int)
 // AI 检测线程
 void detection_loop(
     VICapture &capture,
-    FaceDetector &detector)
+    FaceDetector &detector,
+    VideoOverlay &overlay)
 {
     try
     {
@@ -49,6 +56,13 @@ void detection_loop(
         double dequantize_sum = 0;
         double postprocess_sum = 0;
         double detect_sum = 0;
+        double overlay_sum = 0;
+
+        // OSD 性能统计数据
+        OverlayStats osd_stats{};
+
+        // 硬件资源监控
+        ResourceMonitor resource_monitor;
 
         auto stat_start = Clock::now();
 
@@ -77,12 +91,29 @@ void detection_loop(
             // 归还 VI 视频帧
             capture.release_frame(frame);
 
+            // 更新 RGN 人脸检测框、置信度及 OSD
+            auto overlay_start = Clock::now();
+
+            // 获取推流线程统计的视频帧率
+            osd_stats.video_fps =
+                video_fps.load(memory_order_relaxed);
+
+            overlay.update(detections, osd_stats);
+
+            auto overlay_end = Clock::now();
+
+            overlay_sum +=
+                chrono::duration<double, milli>(
+                    overlay_end - overlay_start)
+                    .count();
+
+            // 获取检测模块性能数据
             const auto &time = detector.get_time();
 
             capture_sum +=
                 chrono::duration<double, milli>(
-                    t1 - t0
-                ).count();
+                    t1 - t0)
+                    .count();
 
             preprocess_sum += time.preprocess_ms;
             copy_sum += time.copy_ms;
@@ -98,12 +129,38 @@ void detection_loop(
 
             double elapsed =
                 chrono::duration<double>(
-                    now - stat_start
-                ).count();
+                    now - stat_start)
+                    .count();
 
-            // 每秒输出一次 AI 性能
+            // 每秒更新一次 AI 性能指标
             if (elapsed >= 1.0)
             {
+                // 更新 OSD 性能数据
+                osd_stats.ai_fps =
+                    frame_count / elapsed;
+
+                osd_stats.capture_ms =
+                    capture_sum / frame_count;
+
+                osd_stats.preprocess_ms =
+                    preprocess_sum / frame_count;
+
+                osd_stats.inference_ms =
+                    inference_sum / frame_count;
+
+                osd_stats.detect_ms =
+                    detect_sum / frame_count;
+
+                osd_stats.overlay_ms =
+                    overlay_sum / frame_count;
+
+                // 每秒采集一次硬件资源使用情况
+                osd_stats.resources =
+                    resource_monitor.sample();
+
+                osd_stats.valid = true;
+
+                // 输出终端性能统计
                 lock_guard<mutex> lock(print_mutex);
 
                 cout << fixed << setprecision(3);
@@ -112,17 +169,17 @@ void detection_loop(
                      << endl;
 
                 cout << "AI FPS:      "
-                     << frame_count / elapsed << endl;
+                     << osd_stats.ai_fps << endl;
 
                 cout << "Faces:       "
                      << detections.size() << endl;
 
                 cout << "Capture:     "
-                     << capture_sum / frame_count
+                     << osd_stats.capture_ms
                      << " ms" << endl;
 
                 cout << "Preprocess:  "
-                     << preprocess_sum / frame_count
+                     << osd_stats.preprocess_ms
                      << " ms" << endl;
 
                 cout << "Copy:        "
@@ -130,7 +187,7 @@ void detection_loop(
                      << " ms" << endl;
 
                 cout << "Inference:   "
-                     << inference_sum / frame_count
+                     << osd_stats.inference_ms
                      << " ms" << endl;
 
                 cout << "Dequantize:  "
@@ -142,8 +199,27 @@ void detection_loop(
                      << " ms" << endl;
 
                 cout << "Detect:      "
-                     << detect_sum / frame_count
+                     << osd_stats.detect_ms
                      << " ms" << endl;
+
+                cout << "Overlay:     "
+                     << osd_stats.overlay_ms
+                     << " ms" << endl;
+                cout << "CPU:         "
+                     << osd_stats.resources.cpu_usage
+                     << " %" << endl;
+
+                cout << "NPU:         "
+                     << osd_stats.resources.npu_usage
+                     << " %" << endl;
+
+                cout << "RSS:         "
+                     << osd_stats.resources.rss_mb
+                     << " MiB" << endl;
+
+                cout << "Peak RSS:    "
+                     << osd_stats.resources.peak_rss_mb
+                     << " MiB" << endl;
 
                 cout << "Total frames: "
                      << total_frames << endl;
@@ -151,6 +227,7 @@ void detection_loop(
                 cout << "=================================="
                      << endl;
 
+                // 重置当前统计周期
                 frame_count = 0;
 
                 capture_sum = 0;
@@ -160,6 +237,7 @@ void detection_loop(
                 dequantize_sum = 0;
                 postprocess_sum = 0;
                 detect_sum = 0;
+                overlay_sum = 0;
 
                 stat_start = now;
             }
@@ -222,11 +300,10 @@ void streaming_loop(
             continue;
         }
 
+        // 获取编码码流虚拟地址
         auto *data = static_cast<uint8_t *>(
             RK_MPI_MB_Handle2VirAddr(
-                stream.pstPack->pMbBlk
-            )
-        );
+                stream.pstPack->pMbBlk));
 
         uint32_t length =
             stream.pstPack->u32Len;
@@ -245,6 +322,7 @@ void streaming_loop(
             throw;
         }
 
+        // 释放编码码流
         encoder.release_stream(stream);
 
         server.process_event();
@@ -257,14 +335,20 @@ void streaming_loop(
 
         double elapsed =
             chrono::duration<double>(
-                now - stat_start
-            ).count();
+                now - stat_start)
+                .count();
 
         // 每秒输出一次推流性能
         if (elapsed >= 1.0)
         {
             double fps = frame_count / elapsed;
 
+            // 将视频帧率共享给 AI 检测线程
+            video_fps.store(
+                static_cast<float>(fps),
+                memory_order_relaxed);
+
+            // 计算视频码率
             double bitrate =
                 total_bytes * 8.0 /
                 elapsed / 1000.0;
@@ -291,6 +375,7 @@ void streaming_loop(
             cout << "==============================="
                  << endl;
 
+            // 重置当前统计周期
             frame_count = 0;
             total_bytes = 0;
 
@@ -301,9 +386,11 @@ void streaming_loop(
 
 int main(int argc, char **argv)
 {
+    // 注册退出信号
     signal(SIGINT, signal_handler);
     signal(SIGTERM, signal_handler);
 
+    // 默认 RKNN 模型路径
     string model_path =
         "models/yolov5_face_split.rknn";
 
@@ -317,28 +404,35 @@ int main(int argc, char **argv)
         // 1. 初始化 AI 检测器
         FaceDetector detector(model_path);
 
-        // 2. 初始化 VI
+        // 2. 初始化 VI 视频采集
         VICapture capture(
             1280,
             720,
             "/oem/usr/share/iqfiles",
             3,
-            1
-        );
+            1);
 
-        // 3. 初始化 VENC
+        // 3. 初始化 VENC 视频编码器
         VideoEncoder encoder(
             1280,
             720,
             2048,
-            30
-        );
+            30);
 
-        // 4. 初始化 RTSP
+        // 4. 初始化 RTSP 服务
         RTSPServer server(554, "/live/0");
 
         // 5. 自动绑定 VI 与 VENC
         encoder.bind_vi(0, 0);
+
+        // 6. 初始化 RGN 视频叠加模块
+        VideoOverlay overlay(
+            1280, // 视频宽度
+            720,  // 视频高度
+            8,    // 最大检测框数量
+            4,    // 边框宽度
+            0     // VENC 通道
+        );
 
         cout << "================================="
              << endl;
@@ -355,14 +449,14 @@ int main(int argc, char **argv)
         cout << "================================="
              << endl;
 
-        // 6. 创建 AI 检测子线程
+        // 7. 创建 AI 检测子线程
         thread detection_thread(
             detection_loop,
             ref(capture),
-            ref(detector)
-        );
+            ref(detector),
+            ref(overlay));
 
-        // 7. 主线程负责视频推流
+        // 8. 主线程负责视频推流
         try
         {
             streaming_loop(encoder, server);
@@ -382,16 +476,16 @@ int main(int argc, char **argv)
         // 区分主动退出与检测线程异常
         bool detection_failed = !running.load();
 
-        // 8. 通知检测线程退出
+        // 9. 通知检测线程退出
         running.store(false);
 
-        // 9. 等待检测线程结束
+        // 10. 等待检测线程结束
         if (detection_thread.joinable())
         {
             detection_thread.join();
         }
 
-        // 10. 获取 VI 状态
+        // 11. 获取 VI 状态
         auto status = capture.get_status();
 
         cout << "\n========== VI Status =========="
