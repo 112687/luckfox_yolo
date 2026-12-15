@@ -10,8 +10,8 @@ layer_name                                                      simulator_error
 [exDataConvert] images_int8                            1.00000 | 0.00002   1.00000 | 0.00002       
 [Conv] /model.0/conv/Conv_output_0                     0.99994 | 45.36346  0.99994 | 45.36346      
 [exSwish] /model.0/act/Mul_output_0                    0.99979 | 53.75894  0.99994 | 33.95055      
-[Conv] /model.1/conv/Conv_output_0                     0.99965 | 76.80829  0.99970 | 71.64102      
-[exSwish] /model.1/act/Mul_output_0                    0.99919 | 81.92088  0.99954 | 62.05667      
+[Conv] /model.1/conv/Conv_output_0                     0.99965 | 76.80829  0.99970 | 71.64102      222   333
+[exSwish] /model.1/act/Mul_output_0                    0.99919 | 81.92088  0.99954 | 62.05667      222   333
 [Conv] /model.2/cv1/conv/Conv_output_0                 0.99967 | 19.23877  0.99981 | 14.81390      
 [exSwish] /model.2/cv1/act/Mul_output_0                0.99952 | 12.85195  0.99990 | 5.87859       
 [Conv] /model.2/cv2/conv/Conv_output_0                 0.99914 | 39.87660  0.99953 | 29.41856      
@@ -122,19 +122,19 @@ layer_name                                                      simulator_error
 [Conv] /model.18/conv/Conv_output_0                    0.99670 | 13.64125  0.99984 | 2.98715       
 [exSwish] /model.18/act/Mul_output_0                   0.99599 | 8.22468   0.99950 | 2.91729       
 [Conv] /model.24/cv2.0/cv2.0.0/conv/Conv_output_0      0.99769 | 28.31981  0.99987 | 6.82954       
-[exSwish] /model.24/cv2.0/cv2.0.0/act/Mul_output_0     0.99578 | 13.70407  0.99878 | 7.37652       
+[exSwish] /model.24/cv2.0/cv2.0.0/act/Mul_output_0     0.99578 | 13.70407  0.99878 | 7.37652        000 
 [Conv] /model.24/cv3.0/cv3.0.0/conv/Conv_output_0      0.99559 | 29.79454  0.99975 | 7.13957       
-[exSwish] /model.24/cv3.0/cv3.0.0/act/Mul_output_0     0.99435 | 17.23602  0.99957 | 4.77735       
+[exSwish] /model.24/cv3.0/cv3.0.0/act/Mul_output_0     0.99435 | 17.23602  0.99957 | 4.77735        111
 [Concat] /model.19/Concat_output_0                     0.99776 | 10.12110  0.99959 | 4.33386       
 [Conv] /model.24/cv2.0/cv2.0.1/conv/Conv_output_0      0.99705 | 27.29819  0.99917 | 15.03120      
-[exSwish] /model.24/cv2.0/cv2.0.1/act/Mul_output_0     0.99446 | 26.96698  0.99782 | 16.51355      
+[exSwish] /model.24/cv2.0/cv2.0.1/act/Mul_output_0     0.99446 | 26.96698  0.99782 | 16.51355       000   111
 [Conv] /model.24/cv3.0/cv3.0.1/conv/Conv_output_0      0.99597 | 28.82152  0.99979 | 6.63141       
 [exSwish] /model.24/cv3.0/cv3.0.1/act/Mul_output_0     0.99591 | 21.57524  0.99964 | 6.25073       
 [Conv] /model.20/cv1/conv/Conv_output_0                0.99585 | 14.97794  0.99956 | 4.89617       
 [exSwish] /model.20/cv1/act/Mul_output_0               0.99541 | 9.61143   0.99970 | 2.43993       
 [Conv] /model.20/cv2/conv/Conv_output_0                0.99645 | 9.39914   0.99961 | 3.12046       
 [exSwish] /model.20/cv2/act/Mul_output_0               0.99544 | 5.73008   0.99945 | 1.99409       
-[Conv] /model.24/cv2.0/cv2.0.2/Conv_output_0           0.99814 | 64.31337  0.99884 | 50.79907      
+[Conv] /model.24/cv2.0/cv2.0.2/Conv_output_0           0.99814 | 64.31337  0.99884 | 50.79907       000   222
 [Conv] /model.24/cv3.0/cv3.0.2/Conv_output_0           0.99975 | 12.25674  0.99999 | 2.86935       
 [Conv] /model.20/m/m.0/cv1/conv/Conv_output_0          0.99658 | 13.38152  0.99985 | 2.77862       
 [exSwish] /model.20/m/m.0/cv1/act/Mul_output_0         0.99610 | 8.29926   0.99967 | 2.40892       
@@ -146,11 +146,11 @@ layer_name                                                      simulator_error
 [Conv] /model.20/cv3/conv/Conv_output_0                0.99669 | 18.84031  0.99981 | 4.54115       
 [exSwish] /model.20/cv3/act/Mul_output_0               0.99521 | 9.93137   0.99961 | 2.80902       
 [Conv] /model.21/conv/Conv_output_0                    0.99642 | 10.38192  0.99987 | 1.91273       
-[exSwish] /model.21/act/Mul_output_0                   0.99415 | 5.52866   0.99921 | 2.01394       
+[exSwish] /model.21/act/Mul_output_0                   0.99415 | 5.52866   0.99921 | 2.01394       111
 [Conv] /model.24/cv2.1/cv2.1.0/conv/Conv_output_0      0.99701 | 14.82770  0.99988 | 2.93150       
 [exSwish] /model.24/cv2.1/cv2.1.0/act/Mul_output_0     0.99522 | 9.28249   0.99916 | 3.85116       
-[Conv] /model.24/cv3.1/cv3.1.0/conv/Conv_output_0      0.99464 | 14.43518  0.99972 | 3.33050       
-[exSwish] /model.24/cv3.1/cv3.1.0/act/Mul_output_0     0.99311 | 9.24668   0.99894 | 3.62334       
+[Conv] /model.24/cv3.1/cv3.1.0/conv/Conv_output_0      0.99464 | 14.43518  0.99972 | 3.33050       111
+[exSwish] /model.24/cv3.1/cv3.1.0/act/Mul_output_0     0.99311 | 9.24668   0.99894 | 3.62334       111
 [Concat] /model.22/Concat_output_0                     0.99659 | 7.01320   0.99930 | 3.15701       
 [Conv] /model.24/cv2.1/cv2.1.1/conv/Conv_output_0      0.99724 | 17.88854  0.99987 | 3.99832       
 [exSwish] /model.24/cv2.1/cv2.1.1/act/Mul_output_0     0.99663 | 16.36471  0.99950 | 6.13547       
@@ -163,13 +163,13 @@ layer_name                                                      simulator_error
 [Conv] /model.24/cv2.1/cv2.1.2/Conv_output_0           0.99841 | 28.41685  0.99941 | 17.23137      
 [Conv] /model.24/cv3.1/cv3.1.2/Conv_output_0           0.99951 | 8.35701   0.99998 | 1.85306       
 [Conv] /model.23/m/m.0/cv1/conv/Conv_output_0          0.99586 | 11.07961  0.99977 | 2.57317       
-[exSwish] /model.23/m/m.0/cv1/act/Mul_output_0         0.99455 | 6.54989   0.99945 | 2.06550       
+[exSwish] /model.23/m/m.0/cv1/act/Mul_output_0         0.99455 | 6.54989   0.99945 | 2.06550       111
 [Concat] /model.24/Concat_1_output_0                   0.99821 | 34.78955  0.99917 | 23.69118      
 [Conv] /model.23/m/m.0/cv2/conv/Conv_output_0          0.99687 | 11.39937  0.99985 | 2.40212       
-[exSwish] /model.23/m/m.0/cv2/act/Mul_output_0         0.99457 | 5.60830   0.99967 | 1.38516       
-[Concat] /model.23/Concat_output_0                     0.99452 | 7.26004   0.99915 | 2.88881       
+[exSwish] /model.23/m/m.0/cv2/act/Mul_output_0         0.99457 | 5.60830   0.99967 | 1.38516       111
+[Concat] /model.23/Concat_output_0                     0.99452 | 7.26004   0.99915 | 2.88881       111
 [Conv] /model.23/cv3/conv/Conv_output_0                0.99702 | 13.63018  0.99971 | 4.29930       
-[exSwish] /model.23/cv3/act/Mul_output_0               0.99286 | 7.43761   0.99792 | 4.02770       
+[exSwish] /model.23/cv3/act/Mul_output_0               0.99286 | 7.43761   0.99792 | 4.02770     000   111
 [Conv] /model.24/cv2.2/cv2.2.0/conv/Conv_output_0      0.99779 | 7.88682   0.99982 | 2.19544       
 [exSwish] /model.24/cv2.2/cv2.2.0/act/Mul_output_0     0.99647 | 4.88192   0.99968 | 1.47856       
 [Conv] /model.24/cv3.2/cv3.2.0/conv/Conv_output_0      0.99576 | 6.68689   0.99941 | 2.48690       
@@ -182,15 +182,15 @@ layer_name                                                      simulator_error
 [Conv] /model.24/cv3.2/cv3.2.2/Conv_output_0           0.99996 | 1.11361   1.00000 | 0.35633       
 [Concat] /model.24/Concat_2_output_0                   0.99960 | 6.31293   0.99988 | 3.51864       
 [Reshape] /model.24/Reshape_2_output_0                 0.99960 | 6.31293   0.99991 | 2.97633       
-[Concat] /model.24/Concat_3_output_0-rs                0.99814 | 81.16821  0.99918 | 53.93748      
-[Reshape] /model.24/Concat_3_output_0_rs               0.99814 | 81.16821  0.99927 | 50.94914      
-[Split] /model.24/Split_output_0-rs                    0.99773 | 79.53047  0.99908 | 50.54591      
+[Concat] /model.24/Concat_3_output_0-rs                0.99814 | 81.16821  0.99918 | 53.93748      222   333
+[Reshape] /model.24/Concat_3_output_0_rs               0.99814 | 81.16821  0.99927 | 50.94914      222   333
+[Split] /model.24/Split_output_0-rs                    0.99773 | 79.53047  0.99908 | 50.54591      000   222   333
 [Split] /model.24/Split_output_1-rs                    
 [Sigmoid] /model.24/Split_output_1_rs_sw               0.99946 | 0.06733   0.99974 | 0.05063       
 [Reshape] /model.24/Sigmoid_output_0_int8              0.99946 | 0.06733   0.99999 | 0.00880       
 [exDataConvert] /model.24/Sigmoid_output_0             0.99946 | 0.06733   0.99999 | 0.00880       
-[Reshape] /model.24/dfl/Reshape_output_0               0.99773 | 79.53047  0.99908 | 50.54591      
-[exSoftmax13] /model.24/dfl/Transpose_1_output_0       0.99019 | 8.42788   0.99635 | 5.15085       
+[Reshape] /model.24/dfl/Reshape_output_0               0.99773 | 79.53047  0.99908 | 50.54591      000   333
+[exSoftmax13] /model.24/dfl/Transpose_1_output_0       0.99019 | 8.42788   0.99635 | 5.15085       000   111
 [Conv] /model.24/dfl/conv/Conv_output_0                0.99731 | 13.69503  0.99993 | 2.93021       
 [Split] /model.24/Slice_output_0-rs                    0.99725 | 9.89775   0.99997 | 0.98759       
 [Split] /model.24/Slice_1_output_0-rs                  0.99736 | 9.49733   0.99998 | 0.77368       
@@ -200,6 +200,6 @@ layer_name                                                      simulator_error
 [Mul] /model.24/Div_1_output_0-rs                      0.99999 | 6.37804   1.00000 | 2.89017       
 [Sub] /model.24/Sub_1_output_0-rs                      0.99786 | 17.02457  0.99982 | 4.71798       
 [Concat] /model.24/Concat_4_output_0-rs                0.99991 | 18.47408  0.99999 | 4.31142       
-[Mul] /model.24/Mul_2_output_0-rs                      0.99985 | 218.07579 0.99998 | 77.03782      
+[Mul] /model.24/Mul_2_output_0-rs                      0.99985 | 218.07579 0.99998 | 77.03782      222   333
 [Reshape] /model.24/Mul_2_output_0_int8                0.99985 | 218.07579 0.99999 | 57.80140      
 [exDataConvert] /model.24/Mul_2_output_0               0.99985 | 218.07579 0.99999 | 57.80140      

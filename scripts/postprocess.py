@@ -19,11 +19,12 @@ def filter_boxes(boxes, scores, conf_threshold=0.25):
     mask = scores > conf_threshold
 
     # 按掩码筛选边界框并转置, 从 (4, M) 变为 (M, 4) 便于后续处理
-    boxes = boxes[:, mask].T   
+    boxes = boxes[:, mask].T
     # 按掩码筛选对应的置信度分数
     scores = scores[mask]
 
     return boxes, scores
+
 
 def xywh2xyxy(boxes):
     """
@@ -49,6 +50,7 @@ def xywh2xyxy(boxes):
     result[:, 3] = boxes[:, 1] + boxes[:, 3] / 2
 
     return result
+
 
 def nms(boxes, scores, iou_threshold=0.45):
     """
@@ -115,6 +117,8 @@ def nms(boxes, scores, iou_threshold=0.45):
 
     # 转换为 int32 类型返回, 便于后续作为索引使用
     return np.array(keep, dtype=np.int32)
+
+
 def scale_boxes(boxes, ratio, pad, original_shape):
     boxes = boxes.copy()
 
@@ -129,29 +133,18 @@ def scale_boxes(boxes, ratio, pad, original_shape):
     boxes /= ratio
 
     # 防止坐标超出原始图像范围
-    boxes[:, [0, 2]] = np.clip(
-        boxes[:, [0, 2]], 0, width
-    )
+    boxes[:, [0, 2]] = np.clip(boxes[:, [0, 2]], 0, width)
 
-    boxes[:, [1, 3]] = np.clip(
-        boxes[:, [1, 3]], 0, height
-    )
+    boxes[:, [1, 3]] = np.clip(boxes[:, [1, 3]], 0, height)
 
     return boxes
 
+
 def postprocess(
-    boxes,
-    scores,
-    ratio,
-    pad,
-    original_shape,
-    conf_threshold=0.25,
-    iou_threshold=0.45
+    boxes, scores, ratio, pad, original_shape, conf_threshold=0.25, iou_threshold=0.45
 ):
     # 置信度筛选
-    boxes, scores = filter_boxes(
-        boxes, scores, conf_threshold
-    )
+    boxes, scores = filter_boxes(boxes, scores, conf_threshold)
 
     # 坐标格式转换
     boxes = xywh2xyxy(boxes)
@@ -163,11 +156,35 @@ def postprocess(
     scores = scores[keep]
 
     # 还原原始图像坐标
-    boxes = scale_boxes(
-        boxes, ratio, pad, original_shape
-    )
+    boxes = scale_boxes(boxes, ratio, pad, original_shape)
 
     return boxes, scores
+
+
+def dfl_decode(reg_output, reg_max=16):
+    reg_output = np.asarray(reg_output, dtype=np.float32)
+
+    batch, channels, num_points = reg_output.shape
+
+    assert channels == 4 * reg_max
+
+    # 1. 拆分四个方向
+    x = reg_output.reshape(batch, 4, reg_max, num_points)
+
+    # 2. 数值稳定的 Softmax
+    x = x - np.max(x, axis=2, keepdims=True)
+    x = np.exp(x)
+    x = x / np.sum(x, axis=2, keepdims=True)
+
+    # 3. 构造距离权重 0~15
+    weights = np.arange(reg_max, dtype=np.float32)
+    weights = weights.reshape(1, 1, reg_max, 1)
+
+    # 4. 计算距离期望
+    distances = np.sum(x * weights, axis=2)
+
+    return distances
+
 
 def letterbox(image, size=320):
     h, w = image.shape[:2]
@@ -188,29 +205,20 @@ def letterbox(image, size=320):
     bottom = dh - top
 
     image = cv2.copyMakeBorder(
-        image,
-        top,
-        bottom,
-        left,
-        right,
-        cv2.BORDER_CONSTANT,
-        value=(114, 114, 114)
+        image, top, bottom, left, right, cv2.BORDER_CONSTANT, value=(114, 114, 114)
     )
 
     return image, ratio, (left, top)
+
+
 def draw_detections(image, boxes, scores):
+
     image = image.copy()
 
     for box, score in zip(boxes, scores):
         x1, y1, x2, y2 = box.astype(int)
 
-        cv2.rectangle(
-            image,
-            (x1, y1),
-            (x2, y2),
-            (0, 255, 0),
-            2
-        )
+        cv2.rectangle(image, (x1, y1), (x2, y2), (0, 255, 0), 2)
 
         cv2.putText(
             image,
@@ -219,7 +227,64 @@ def draw_detections(image, boxes, scores):
             cv2.FONT_HERSHEY_SIMPLEX,
             0.5,
             (0, 255, 0),
-            1
+            1,
         )
 
     return image
+
+
+def make_anchors(input_size=320, strides=(8, 16, 32)):
+    anchor_points = []
+    stride_tensor = []
+
+    for stride in strides:
+        h = input_size // stride
+        w = input_size // stride
+
+        # 生成网格中心坐标
+        sx = np.arange(w, dtype=np.float32) + 0.5
+        sy = np.arange(h, dtype=np.float32) + 0.5
+
+        # 生成二维坐标网格
+        xx, yy = np.meshgrid(sx, sy, indexing="xy")
+
+        # 拼接 x、y 坐标
+        anchors = np.stack([xx.reshape(-1), yy.reshape(-1)], axis=0)
+
+        anchor_points.append(anchors)
+
+        # 每个预测点对应的 stride
+        stride_tensor.append(np.full((1, h * w), stride, dtype=np.float32))
+
+    anchor_points = np.concatenate(anchor_points, axis=1)[None, ...]
+
+    stride_tensor = np.concatenate(stride_tensor, axis=1)
+    return anchor_points, stride_tensor
+
+
+def bbox_decode(distances, anchor_points, stride_tensor):
+    distances = np.asarray(distances, dtype=np.float32)
+
+    # 1. Slice：拆分 LT 和 RB
+    lt = distances[:, :2, :]
+    rb = distances[:, 2:, :]
+
+    # 2. Sub：计算左上角
+    x1y1 = anchor_points - lt
+
+    # 3. Add：计算右下角
+    x2y2 = anchor_points + rb
+
+    # 4. Add + Div：计算中心点
+    xy = (x1y1 + x2y2) / 2.0
+
+    # 5. Sub：计算宽高
+    wh = x2y2 - x1y1
+
+    # 6. Concat：拼接 XYWH
+    boxes = np.concatenate([xy, wh], axis=1)
+
+    # 7. Mul：转换为像素坐标
+    boxes = boxes * stride_tensor
+
+    return boxes

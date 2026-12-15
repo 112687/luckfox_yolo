@@ -3,8 +3,15 @@ from pathlib import Path
 import cv2
 import numpy as np
 import onnxruntime as ort
-from postprocess import letterbox, postprocess
+from scripts.postprocess import (
+    letterbox,
+    postprocess,
+    dfl_decode,
+    make_anchors,
+    bbox_decode,
+)
 from rknn.api import RKNN
+
 
 IMAGE_DIR = Path("/mnt/d/WFH/datasets/WIDER_YOLO/images/val")
 
@@ -14,7 +21,7 @@ IMG_SIZE = 320
 CONF_THRESHOLD = 0.001
 IOU_THRESHOLD = 0.7
 MAX_DET = 300
-
+ANCHORS, STRIDES = make_anchors(IMG_SIZE)
 IOU_THRESHOLDS = np.linspace(0.5, 0.95, 10)
 
 
@@ -25,87 +32,121 @@ def init_onnx():
     return session
 
 
-def init_rknn(split=False):
+def init_rknn(mode="original"):
     rknn = RKNN(verbose=False)
 
-    rknn.config(
-        target_platform="rv1106",
-        mean_values=[[0, 0, 0]],
-        std_values=[[255, 255, 255]],
-        quantized_dtype="asymmetric_quantized-8",
-        quantized_algorithm="mmse",
-    )
-
-    # 根据 split 选择是否拆分输出
-    if split:
-        ret = rknn.load_onnx(
-            model="models/yolov5_face.onnx",
-            outputs=["/model.24/Mul_2_output_0", "/model.24/Sigmoid_output_0"],
+    try:
+        ret = rknn.config(
+            target_platform="rv1106",
+            mean_values=[[0, 0, 0]],
+            std_values=[[255, 255, 255]],
+            quantized_dtype="asymmetric_quantized-8",
+            quantized_algorithm="mmse",
         )
-    else:
-        ret = rknn.load_onnx(model="models/yolov5_face.onnx")
 
-    if ret != 0:
+        if ret != 0:
+            raise RuntimeError("RKNN 配置失败")
+
+        # 根据模式选择输出节点
+        if mode == "original":
+            ret = rknn.load_onnx(model="models/yolov5_face.onnx")
+
+        elif mode == "split":
+            ret = rknn.load_onnx(
+                model="models/yolov5_face.onnx",
+                outputs=[
+                    "/model.24/Mul_2_output_0",
+                    "/model.24/Sigmoid_output_0",
+                ],
+            )
+
+        elif mode == "raw_reg":
+            ret = rknn.load_onnx(
+                model="models/yolov5_face.onnx",
+                outputs=[
+                    "/model.24/Split_output_0",
+                    "/model.24/Sigmoid_output_0",
+                ],
+            )
+
+        else:
+            raise ValueError(f"不支持的模式: {mode}")
+
+        if ret != 0:
+            raise RuntimeError("ONNX 加载失败")
+
+        # INT8 量化
+        ret = rknn.build(
+            do_quantization=True,
+            dataset="datasets/face_dataset.txt",
+        )
+
+        if ret != 0:
+            raise RuntimeError("RKNN 构建失败")
+
+        # 初始化模拟器
+        ret = rknn.init_runtime()
+
+        if ret != 0:
+            raise RuntimeError("RKNN 初始化失败")
+
+        return rknn
+
+    except Exception:
         rknn.release()
-        raise RuntimeError("ONNX 加载失败")
-
-    # INT8 量化
-    ret = rknn.build(
-        do_quantization=True, dataset="datasets/face_dataset_letterbox.txt"
-    )
-
-    if ret != 0:
-        rknn.release()
-        raise RuntimeError("RKNN 构建失败")
-
-    # 初始化模拟器
-    ret = rknn.init_runtime()
-
-    if ret != 0:
-        rknn.release()
-        raise RuntimeError("RKNN 初始化失败")
-
-    return rknn
+        raise
 
 
-def inference_onnx(session, image):
-    # 归一化
-    input_data = image.astype(np.float32) / 255.0
+def inference_rknn(rknn, image, mode="original"):
 
-    # HWC -> NCHW
-    input_data = input_data.transpose(2, 0, 1)
-    input_data = np.expand_dims(input_data, axis=0)
-
-    input_name = session.get_inputs()[0].name
-
-    output = np.asarray(session.run(None, {input_name: input_data})[0])
-
-    boxes = output[0, :4, :]
-    scores = output[0, 4, :]
-
-    return boxes, scores
-
-
-def inference_rknn(rknn, image, split=False):
-
-    # HWC -> NHWC
     input_data = np.expand_dims(image, axis=0)
 
-    # 模型推理
     outputs = rknn.inference(inputs=[input_data], data_format=["nhwc"])
 
     if outputs is None:
         raise RuntimeError("RKNN 推理失败")
 
-    if split:
-        # 双输出模型
-        boxes = outputs[0][0, :, :]
-        scores = outputs[1][0, 0, :]
-    else:
-        # 原始单输出模型
+    if mode == "original":
         boxes = outputs[0][0, :4, :]
         scores = outputs[0][0, 4, :]
 
+    elif mode == "split":
+        boxes = outputs[0][0, :, :]
+        scores = outputs[1][0, 0, :]
+
+    elif mode == "raw_reg":
+        reg_output = np.asarray(outputs[0])
+        scores = np.asarray(outputs[1]).reshape(-1)
+
+        if reg_output.shape != (1, 64, 2100):
+            raise RuntimeError(f"回归输出形状异常: {reg_output.shape}")
+
+        if scores.shape != (2100,):
+            raise RuntimeError(f"分类输出形状异常: {scores.shape}")
+
+        if not np.issubdtype(reg_output.dtype, np.floating):
+            raise RuntimeError(f"回归输出尚未反量化: {reg_output.dtype}")
+
+        # CPU DFL 解码
+        distances = dfl_decode(reg_output)
+
+        # CPU BBox 解码
+        boxes = bbox_decode(distances, ANCHORS, STRIDES)[0]
+
+    else:
+        raise ValueError(f"不支持的模式: {mode}")
+
+    return boxes, scores
+
+
+def inference_onnx(session, image):
+    # RGB HWC -> FP32 NCHW
+    input_data = image.astype(np.float32) / 255.0
+    input_data = input_data.transpose(2, 0, 1)[None, ...]
+    input_name = session.get_inputs()[0].name
+    output = np.asarray(session.run(None, {input_name: input_data})[0])
+    boxes = output[0, :4, :]
+    scores = output[0, 4, :]
     return boxes, scores
 
 
@@ -340,30 +381,19 @@ def compute_metrics(correct, scores, num_gt):
 
 
 if __name__ == "__main__":
-    # image_paths = get_image_paths()
+    if __name__ == "__main__":
+        image_paths = get_image_paths()
 
-    # session = init_onnx()
+        print(f"评估图片数量: {len(image_paths)}")
 
-    # p, r, map50, map50_95 = evaluate_model(
-    #     lambda image: inference_onnx(session, image), image_paths
-    # )
+        # 1. ONNX FP32 基准测试
+        print("\n========== ONNX FP32 ==========")
 
-    # print("\n========== ONNX FP32 ==========")
-    # print(f"Precision: {p:.6f}")
-    # print(f"Recall: {r:.6f}")
-    # print(f"mAP50: {map50:.6f}")
-    # print(f"mAP50-95: {map50_95:.6f}")
+        session = init_onnx()
 
-    image_paths = get_image_paths()[:100]
-
-    # 原始 RKNN INT8
-    print("\n========== 原始 RKNN INT8 ==========")
-
-    rknn = init_rknn(split=False)
-
-    try:
         p, r, map50, map50_95 = evaluate_model(
-            lambda image: inference_rknn(rknn, image, split=False), image_paths
+            lambda image: inference_onnx(session, image),
+            image_paths,
         )
 
         print(f"Precision: {p:.6f}")
@@ -371,23 +401,22 @@ if __name__ == "__main__":
         print(f"mAP50: {map50:.6f}")
         print(f"mAP50-95: {map50_95:.6f}")
 
-    finally:
-        rknn.release()
+        # 2. RKNN INT8 优化模型测试
+        print("\n========== RAW REG RKNN INT8 ==========")
 
-    # 双输出 RKNN INT8
-    print("\n========== 双输出 RKNN INT8 ==========")
+        mode = "raw_reg"
+        rknn = init_rknn(mode=mode)
 
-    rknn = init_rknn(split=True)
+        try:
+            p, r, map50, map50_95 = evaluate_model(
+                lambda image: inference_rknn(rknn, image, mode=mode),
+                image_paths,
+            )
 
-    try:
-        p, r, map50, map50_95 = evaluate_model(
-            lambda image: inference_rknn(rknn, image, split=True), image_paths
-        )
+            print(f"Precision: {p:.6f}")
+            print(f"Recall: {r:.6f}")
+            print(f"mAP50: {map50:.6f}")
+            print(f"mAP50-95: {map50_95:.6f}")
 
-        print(f"Precision: {p:.6f}")
-        print(f"Recall: {r:.6f}")
-        print(f"mAP50: {map50:.6f}")
-        print(f"mAP50-95: {map50_95:.6f}")
-
-    finally:
-        rknn.release()
+        finally:
+            rknn.release()

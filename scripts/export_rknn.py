@@ -1,52 +1,58 @@
 import re
-
+from pathlib import Path
 from rknn.api import RKNN
-rknn  = RKNN(verbose=True,verbose_file="rknn_face_build.log")
 
-# 配置参数
+rknn = RKNN(verbose=True, verbose_file="rknn_face_raw_reg_build.log")
+
+
+def check_ret(ret, stage):
+    if ret != 0:
+        raise RuntimeError(f"{stage}失败，错误码: {ret}")
+
+
 try:
+    # 1. 配置量化参数
     ret = rknn.config(
-
         target_platform="rv1106",
-        mean_values=[[0,0,0]] ,
-        std_values=[[255,255,255 ]],
-        quantized_dtype= "asymmetric_quantized-8" ,
+        mean_values=[[0, 0, 0]],
+        std_values=[[255, 255, 255]],
+        quantized_dtype="asymmetric_quantized-8",
         quantized_algorithm="normal",
-
     )
+    check_ret(ret, "模型配置")
 
-    # 加载模型
+    # 2. 加载 ONNX 并指定输出节点
     ret = rknn.load_onnx(
-    model="models/yolov5_face.onnx",
-    outputs=[
-        "/model.24/Mul_2_output_0",
-        "/model.24/Sigmoid_output_0"
-    ]
+        model="models/yolov5_face.onnx",
+        outputs=[
+            "/model.24/Split_output_0",
+            "/model.24/Sigmoid_output_0",
+        ],
     )
+    check_ret(ret, "ONNX 加载")
 
-    # 量化
-
+    # 3. INT8 量化
     ret = rknn.build(
-        # 开启量化
         do_quantization=True,
-        dataset="datasets/face_dataset.txt" 
+        dataset="datasets/face_dataset.txt",
     )
+    check_ret(ret, "INT8 量化")
 
-    # 导出rknn模型
-    ret = rknn.export_rknn("models/yolov5_face_splite.rknn")
+    # 4. 导出 RKNN 模型
+    ret = rknn.export_rknn("models/yolov5_face_raw_reg.rknn")
+    check_ret(ret, "RKNN 导出")
 
     print("量化成功!")
 
 finally:
     rknn.release()
 
-# 读取日志文件
-    with open("rknn_face_build.log", "r", encoding="utf-8") as f:
-        content = f.read()
+    # 清理日志中的 ANSI 颜色控制字符
+    log_path = Path("rknn_face_raw_reg_build.log")
 
-    # 去除ANSI颜色控制字符（ESC）
-    content = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", content)
+    if log_path.exists():
+        content = log_path.read_text(encoding="utf-8")
 
-    # 将清理后的日志重新写入文件
-    with open("rknn_face_build.log", "w", encoding="utf-8") as f:
-        f.write(content)
+        content = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", content)
+
+        log_path.write_text(content, encoding="utf-8")
