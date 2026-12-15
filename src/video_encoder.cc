@@ -39,9 +39,9 @@ VideoEncoder::VideoEncoder(
     int chn_id)
     : width_(width),
       height_(height),
-      bitrate_(bitrate),
-      gop_(gop),
-      chn_id_(chn_id)
+      bitrate_(bitrate), // 比特率，单位 Kbps
+      gop_(gop), // GOP 长度
+      chn_id_(chn_id) // VENC 通道编号
 {
     if (width_ <= 0 || height_ <= 0 ||
         width_ % 2 != 0 || height_ % 2 != 0 ||
@@ -81,7 +81,7 @@ VideoEncoder::~VideoEncoder()
 void VideoEncoder::init()
 {
     VENC_CHN_ATTR_S attr{};
-
+    // 编码基础属性
     // H.264 编码
     attr.stVencAttr.enType = RK_VIDEO_ID_AVC;
 
@@ -102,19 +102,22 @@ void VideoEncoder::init()
     // 编码缓冲区
     attr.stVencAttr.u32StreamBufCnt = 2;
 
+    // 编码缓冲区大小
     attr.stVencAttr.u32BufSize =
         width_ * height_ * 3 / 2;
-
+    //镜像不翻转
     attr.stVencAttr.enMirror = MIRROR_NONE;
 
     // CBR 恒定码率
     attr.stRcAttr.enRcMode = VENC_RC_MODE_H264CBR;
 
+    //比特率
     attr.stRcAttr.stH264Cbr.u32BitRate = bitrate_;
 
-    attr.stRcAttr.stH264Cbr.u32Gop = gop_;
+    // GOP 长度
+       attr.stRcAttr.stH264Cbr.u32Gop = gop_;
 
-    // 创建编码通道
+    // 创建编码通道 创建 VENC 通道，分配编码器硬件资源、缓冲区等。chn_id_ 是通道编号，通常从 0 开始。
     mpi_utils::check_ret(
         RK_MPI_VENC_CreateChn(
             chn_id_,
@@ -128,9 +131,10 @@ void VideoEncoder::init()
     // 持续接收视频帧
     VENC_RECV_PIC_PARAM_S recv_param{};
 
-    recv_param.s32RecvPicNum = -1;
+    recv_param.s32RecvPicNum = -1; // 接收帧的数量，-1 表示接收所有视频帧
 
     mpi_utils::check_ret(
+        // 启动接收视频帧
         RK_MPI_VENC_StartRecvFrame(
             chn_id_,
             &recv_param

@@ -17,13 +17,19 @@ FaceDetector::FaceDetector(
       conf_threshold_(conf_threshold),
       iou_threshold_(iou_threshold)
 {
-    // 获取 RKNN 输入张量内存
+    // 获取 RKNN 输入张量内存 作用是让预处理模块把结果直接写进 RKNN 输入内存，省去再复制到输入内存的一步。
     const auto *mem = engine_.get_input_mem();
 
-    // 将 RKNN 输入内存绑定到 RGA 预处理模块
+    // 将 RKNN 输入内存绑定到 RGA 预处理模块 用DMA-BUF共享内存
     preprocessor_.bind_output(mem->fd, mem->size);
-}
 
+}
+/**
+ * @brief 执行人脸检测
+ * 
+ * @param image 输入图像
+ * @return vector<Detection> 人脸检测结果
+ * */
 std::vector<Detection> FaceDetector::detect(
     const cv::Mat &image)
 {
@@ -62,16 +68,25 @@ std::vector<Detection> FaceDetector::detect(
 
     return detections;
 }
-
+/**
+ * @brief 执行人脸检测
+ * 
+ * @param frame 输入视频帧
+ * @return vector<Detection> 人脸检测结果
+ * */
 std::vector<Detection> FaceDetector::detect(
     const VIDEO_FRAME_INFO_S &frame)
 {
     auto t0 = std::chrono::steady_clock::now();
 
+
+    //包含原始帧的分辨率信息（u32Width, u32Height）。
     const auto &vf = frame.stVFrame;
 
     // RGA 视频零拷贝预处理
-    LetterboxInfo info = preprocessor_.process(frame);
+    //返回LetterboxInfo结构体，包含缩放比例、填充信息等
+
+    LetterboxInfo info = preprocessor_.process(frame); 
 
     auto t1 = std::chrono::steady_clock::now();
 
@@ -81,11 +96,13 @@ std::vector<Detection> FaceDetector::detect(
             t1 - t0
         ).count();
 
+
+    
     // 执行推理和后处理
     auto detections = inference(
-        info,
-        vf.u32Width,
-        vf.u32Height
+        info,  
+        vf.u32Width, //原始帧宽度
+        vf.u32Height //原始帧高度
     );
 
     auto t2 = std::chrono::steady_clock::now();

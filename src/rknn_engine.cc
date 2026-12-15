@@ -7,7 +7,7 @@
 #include "dma_alloc.h"
 RKNNEngine::RKNNEngine(const string &model_path)
 {
-    // 初始化rknn模型
+    // 初始化rknn模型,加载模型并创建 ctx_
     int ret = rknn_init(&ctx_, const_cast<char *>(model_path.c_str()), 0, 0, nullptr);
     if (ret != RKNN_SUCC)
     {
@@ -44,8 +44,14 @@ RKNNEngine::~RKNNEngine()
     rknn_destroy(ctx_);
 }
 
+/**
+ * @brief 单图的cpu零拷贝推理接口
+ *
+ * @param image 输入图像 320x320x3
+ * @return InferenceTime 推理耗时
+ * */
 InferenceTime RKNNEngine::infer(const cv::Mat &image)
-{
+{ //   单图的cpu零拷贝推理接口
     // 检查输入图像
     if (image.empty())
     {
@@ -58,8 +64,8 @@ InferenceTime RKNNEngine::infer(const cv::Mat &image)
     }
 
     // 获取输入张量属性和内存
-    auto &input_attr = input_attrs_[0];
-    auto &input_mem = input_mems_[0];
+    auto &input_attr = input_attrs_[0]; // shape ,stride,fmt...
+    auto &input_mem = input_mems_[0];   // virt_addr,size,fd,offset...
 
     int h = image.rows;
     int w = image.cols;
@@ -71,10 +77,10 @@ InferenceTime RKNNEngine::infer(const cv::Mat &image)
     }
 
     auto *dst =
-        static_cast<uint8_t *>(input_mem->virt_addr);
+        static_cast<uint8_t *>(input_mem->virt_addr); // 输入可访问的cpu内存虚拟地址
 
     int stride =
-        input_attr.w_stride > 0 ? input_attr.w_stride : w;
+        input_attr.w_stride > 0 ? input_attr.w_stride : w; // stride 为0时，默认使用图像宽度
 
     size_t row_bytes = w * c;
     size_t stride_bytes = stride * c;
@@ -87,22 +93,23 @@ InferenceTime RKNNEngine::infer(const cv::Mat &image)
     // 开始输入数据传输计时
     auto t0 = chrono::steady_clock::now();
 
-    // CPU 写入内存前进行 Cache 同步
+    // CPU 写入内存前进行 Cache 同步 // ① CPU 写之前，让 D-Cache 失效（确保能看到 DMA 最近的写入）
     if (dma_sync_device_to_cpu(input_mem->fd) != 0)
     {
         throw runtime_error("Input sync START failed");
     }
 
-    // 逐行复制，处理 stride 对齐
+    // 逐行复制，处理 stride 对齐 存入输入内存
     for (int y = 0; y < h; y++)
     {
         memcpy(
-            dst + y * stride_bytes,
-            image.ptr(y),
-            row_bytes);
+            dst + y * stride_bytes, // 输入内存地址 + 行索引 * stride 字节数
+            image.ptr(y),           // 输入图像指针 + 行索引 * w * c
+            row_bytes);             // 复制 w * c 字节数
     }
 
     // CPU 写入完成后进行 Cache 同步
+    // ③ CPU 写完后，Clean D-Cache（让 NPU/DMA 能看到 CPU 刚写的数据）
     if (dma_sync_cpu_to_device(input_mem->fd) != 0)
     {
         throw runtime_error("Input sync END failed");
@@ -110,7 +117,6 @@ InferenceTime RKNNEngine::infer(const cv::Mat &image)
 
     auto t1 = chrono::steady_clock::now();
 
-    // 复用推理接口
     InferenceTime time = infer_zero_copy();
 
     // 输入数据传输耗时（包含 Cache 同步）
@@ -120,7 +126,14 @@ InferenceTime RKNNEngine::infer(const cv::Mat &image)
     return time;
 }
 const rknn_tensor_mem *RKNNEngine::get_input_mem() const
-{
+{ /**
+   * 维度数：4
+   * 布局：NHWC
+   * 类型：UINT8
+   * 形状：[1, 320, 320, 3]
+   * 宽度步长：0 或 320
+   * 带步长的张量大小：320 × 320 × 3 字节
+   * DMA-BUF：fd 有效，offset 为 0 */
     // 检查输入内存是否有效
     if (input_mems_.empty() || !input_mems_[0])
     {
@@ -154,12 +167,11 @@ const rknn_tensor_mem *RKNNEngine::get_input_mem() const
     return mem;
 }
 
-
 InferenceTime RKNNEngine::infer_zero_copy()
 {
     // 开始推理计时
     auto t0 = chrono::steady_clock::now();
-
+    
     // 直接执行 NPU 推理
     int ret = rknn_run(ctx_, nullptr);
 
@@ -185,12 +197,14 @@ InferenceTime RKNNEngine::infer_zero_copy()
 }
 vector<float> RKNNEngine::get_output(uint32_t index) const
 {
+    /**  读取某个输出张量并反量化 */
     // 检查输出索引
     if (index >= output_mems_.size())
     {
         throw runtime_error("Invalid output index");
     }
 
+    // 获取输出张量属性和内存
     const auto &output_attr = output_attrs_[index];
     const auto &output_mem = output_mems_[index];
 
@@ -201,7 +215,7 @@ vector<float> RKNNEngine::get_output(uint32_t index) const
         throw runtime_error("Invalid output memory");
     }
 
-    // 检查量化类型
+    // 检查量化类型 检查输出类型是否为 INT8，量化方式是否为非对称仿射量化
     if (output_attr.type != RKNN_TENSOR_INT8 ||
         output_attr.qnt_type !=
             RKNN_TENSOR_QNT_AFFINE_ASYMMETRIC)
@@ -221,7 +235,7 @@ vector<float> RKNNEngine::get_output(uint32_t index) const
     // 提前分配反量化输出空间
     vector<float> output(output_attr.n_elems);
 
-    // CPU 读取 NPU 输出前同步 Cache
+    // CPU 读取 NPU 输出前同步 Cache 确保能看到 DMAPU 最近的写入
     if (dma_sync_device_to_cpu(output_mem->fd) != 0)
     {
         throw runtime_error("Output sync START failed");
@@ -239,7 +253,7 @@ vector<float> RKNNEngine::get_output(uint32_t index) const
             output_attr.scale);
     }
 
-    // CPU 读取结束
+    // CPU 读取结束 同步 Cache 确保 NPU/DMA 能看到 CPU 刚读的数据
     if (dma_sync_cpu_to_device(output_mem->fd) != 0)
     {
         throw runtime_error("Output sync END failed");
@@ -252,10 +266,10 @@ void RKNNEngine::query_model_info()
 {
     // 查询模型输入输出数量
     int ret = rknn_query(
-        ctx_,
-        RKNN_QUERY_IN_OUT_NUM,
-        &io_num_,
-        sizeof(io_num_));
+        ctx_, // 模型上下文
+        RKNN_QUERY_IN_OUT_NUM, // 查询类型
+        &io_num_, // 输入输出数量
+        sizeof(io_num_)); // 输入输出数量结构体大小
     if (ret != RKNN_SUCC)
     {
         throw runtime_error("rknn_query failed" + to_string(ret));
@@ -264,15 +278,15 @@ void RKNNEngine::query_model_info()
     input_attrs_.resize(io_num_.n_input);
     output_attrs_.resize(io_num_.n_output);
 
-    // 查询模型输入输出张量属性
+    // 查询模型输入张量属性
     for (uint32_t i = 0; i < io_num_.n_input; i++)
     {
         input_attrs_[i].index = i;
         ret = rknn_query(
-            ctx_,
-            RKNN_QUERY_INPUT_ATTR,
-            &input_attrs_[i],
-            sizeof(input_attrs_[i]));
+            ctx_, // 模型上下文
+            RKNN_QUERY_INPUT_ATTR, // 查询类型
+            &input_attrs_[i], // 输入张量属性
+            sizeof(input_attrs_[i])); // 输入张量属性结构体大小
         if (ret != RKNN_SUCC)
         {
             throw runtime_error("rknn_query failed" + to_string(ret));
@@ -284,14 +298,14 @@ void RKNNEngine::query_model_info()
         output_attrs_[i].index = i;
 
         ret = rknn_query(
-            ctx_,
-            RKNN_QUERY_OUTPUT_ATTR,
-            &output_attrs_[i],
-            sizeof(output_attrs_[i]));
+            ctx_, // 模型上下文
+            RKNN_QUERY_OUTPUT_ATTR, // 查询类型
+            &output_attrs_[i], // 输出张量属性
+            sizeof(output_attrs_[i])); // 输出张量属性结构体大小
 
         if (ret != RKNN_SUCC)
         {
-            throw runtime_error("Query output attr failed: " + to_string(ret));
+            throw runtime_error("rknn_query failed" + to_string(ret));
         }
     }
 }
@@ -302,7 +316,8 @@ void RKNNEngine::init_memory()
     // 根据输入输出张量属性调整vector 空间
     input_mems_.resize(io_num_.n_input, nullptr);
     output_mems_.resize(io_num_.n_output, nullptr);
-    // 输入张量
+
+    // 输入张量 初始化内存
     for (uint32_t i = 0; i < io_num_.n_input; i++)
     {
         // 获取当前输入的张量属性
@@ -315,7 +330,6 @@ void RKNNEngine::init_memory()
         // N：批次，H：高度，W：宽度，C：通道
         attr.fmt = RKNN_TENSOR_NHWC;
 
-
         // 允许 RKNN 进行必要的输入数据转换
         attr.pass_through = 0;
 
@@ -323,10 +337,11 @@ void RKNNEngine::init_memory()
         attr.h_stride = 0;
 
         // 根据包含 stride 对齐的张量大小申请内存
-        // size_with_stride 的单位为字节
+        // size_with_stride 的单位为字节  
         input_mems_[i] = rknn_create_mem(
             ctx_,
             attr.size_with_stride);
+
         // 检查内存是否申请成功
         if (input_mems_[i] == nullptr)
         {
@@ -407,7 +422,7 @@ void RKNNEngine::release_memory()
 
 float RKNNEngine::dequantize(int8_t value, int32_t zp, float scale) const
 {
-    //根据零点和缩放因子反量化
-    // 先将INT8数据转换为INT32数据，再减去零点，最后乘以缩放因子
+    // 根据零点和缩放因子反量化
+    //  先将INT8数据转换为INT32数据，再减去零点，最后乘以缩放因子
     return ((static_cast<int32_t>(value) - zp) * scale);
 }

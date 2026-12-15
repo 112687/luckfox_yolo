@@ -27,15 +27,23 @@ namespace
 }
 
 // 构造函数
+/**
+ *
+ *
+ * 这个构造函数初始化了整个 YOLO 目标检测项目中最精巧的子系统——
+ * RGN（Region）叠加层。它的作用是在 VENC 输出的视频画面上叠加
+ * 绘制检测框、标签和性能统计信息，而且是硬件零拷贝叠加，不走 CPU 合成。
+ *
+ *
+ *
+ *  */
 VideoOverlay::VideoOverlay(
     int width,
     int height,
-    int max_boxes,
     int border_width,
     int venc_chn)
     : width_(width),
       height_(height),
-      max_boxes_(max_boxes),
       border_width_(border_width)
 {
     // 检查画布参数
@@ -45,7 +53,6 @@ VideoOverlay::VideoOverlay(
         height_ > 8192 ||
         width_ % 16 != 0 ||
         height_ % 16 != 0 ||
-        max_boxes_ <= 0 ||
         border_width_ <= 0 ||
         border_width_ > 16 ||
         venc_chn < 0)
@@ -55,18 +62,14 @@ VideoOverlay::VideoOverlay(
     }
 
     // 设置 VENC 通道
-    venc_chn_.enModId = RK_ID_VENC;
-    venc_chn_.s32DevId = 0;
-    venc_chn_.s32ChnId = venc_chn;
+    venc_chn_.enModId = RK_ID_VENC; // 视频编码模块 ID
+    venc_chn_.s32DevId = 0;         // 设备 ID
+    venc_chn_.s32ChnId = venc_chn;  // VENC 通道编号
 
-    // 一次性分配全屏位图
+    // 一次性分配全屏位图  全屏画布，用于绘制检测框、标签和性能统计信息
     pixels_.resize(
         static_cast<size_t>(width_) * height_,
         TRANSPARENT);
-
-    // 预分配检测框存储空间
-    previous_boxes_.reserve(max_boxes_);
-    current_boxes_.reserve(max_boxes_);
 
     try
     {
@@ -175,10 +178,6 @@ void VideoOverlay::init()
 
     cout << "Canvas: "
          << width_ << "x" << height_
-         << endl;
-
-    cout << "Max boxes: "
-         << max_boxes_
          << endl;
 
     cout << "Border width: "
@@ -388,36 +387,45 @@ void VideoOverlay::draw_label(const Box &box)
     const string text = oss.str();
     int baseline = 0;
     auto size = cv::getTextSize(text, cv::FONT_HERSHEY_SIMPLEX, 0.6, 1, &baseline);
+
     int w = size.width + 8, h = size.height + baseline + 8;
     int x = clamp(box.x1, 0, max(0, width_ - w));
     int y = clamp(box.y1 >= h ? box.y1 - h : box.y1, 0, max(0, height_ - h));
+
     fill_rect(x, y, x + w, y + h, BLACK);
     draw_text(text, x + 4, y + size.height + 4, 0.6, GREEN);
 }
 
+// 把 OverlayStats 结构体格式化为可绘制的文本行数组
+// stats: 性能统计（每秒刷新一次，valid=false 表示首帧或采样尚未完成）
+// face_count: 当前帧检测到的人脸数量（始终可用，不依赖 stats.valid）
+// 返回 vector<string>，按行序排列，draw_stats 逐行绘制
 vector<string> VideoOverlay::make_stats_lines(
     const OverlayStats &stats,
-    size_t face_count
-) const
+    size_t face_count) const
 {
     vector<string> lines;
 
+    // 局部 lambda：统一格式化 {名称, 数值, 单位} → 一行字符串
+    // 处理非法值（NaN/Inf/负数）为 "N/A"，避免屏幕上出现乱码
     auto format = [](
-        const string &name,
-        double value,
-        const string &unit
-    )
+                      const string &name,
+                      double value,
+                      const string &unit)
     {
         ostringstream oss;
 
         oss << name;
 
+        // isfinite 排除 NaN 和 Inf；value < 0 排除未初始化的占位值
         if (!isfinite(value) || value < 0.0)
         {
             oss << "N/A";
         }
         else
         {
+            // fixed + setprecision(2)：固定小数位，保证同一指标显示宽度一致
+            // 例如 "32.50" 而非 "32.5"，避免统计面板抖动
             oss << fixed
                 << setprecision(2)
                 << value
@@ -427,97 +435,92 @@ vector<string> VideoOverlay::make_stats_lines(
         return oss.str();
     };
 
+    // ── 上半部分：FPS（仅 stats 有效时显示） ──
+
     if (stats.valid)
     {
+        // AI FPS：NPU 推理完成帧率（每帧检测耗时的倒数）
         lines.push_back(
             format(
                 "AI FPS: ",
                 stats.ai_fps,
-                ""
-            )
-        );
+                ""));
 
+        // Video FPS：VI 采集 + VENC 编码的视频帧率
+        // 正常应 ≈ 30，如果明显低于 AI FPS 说明编码瓶颈
         lines.push_back(
             format(
                 "Video FPS: ",
                 stats.video_fps,
-                ""
-            )
-        );
+                ""));
     }
 
+    // Faces：当前帧人脸数量（不依赖 stats.valid，始终显示）
     lines.push_back(
-        "Faces: " + to_string(face_count)
-    );
+        "Faces: " + to_string(face_count));
+
+    // ── 下半部分：流水线各阶段耗时 + 系统资源（仅 stats 有效时显示） ──
 
     if (stats.valid)
     {
+        // Capture：VI get_frame() + release_frame() 的帧往返耗时
         lines.push_back(
             format(
                 "Capture: ",
                 stats.capture_ms,
-                " ms"
-            )
-        );
+                " ms"));
 
+        // Preprocess：RGA 硬件 NV12→RGB + Resize + Letterbox 耗时
         lines.push_back(
             format(
                 "Preprocess: ",
                 stats.preprocess_ms,
-                " ms"
-            )
-        );
+                " ms"));
 
+        // Inference：rknn_run() NPU 纯推理耗时（不含前后处理）
         lines.push_back(
             format(
                 "Inference: ",
                 stats.inference_ms,
-                " ms"
-            )
-        );
+                " ms"));
 
+        // Detect：RGA 预处理 + NPU 推理 + YOLO 后处理的总时间
+        // ≈ Preprocess + Inference + NMS
         lines.push_back(
             format(
                 "Detect: ",
                 stats.detect_ms,
-                " ms"
-            )
-        );
+                " ms"));
 
+        // Overlay：update() 里画框 + 脏检测 + upload_bitmap 的耗时
+        // 脏检测命中时应该接近 0
         lines.push_back(
             format(
                 "Overlay: ",
                 stats.overlay_ms,
-                " ms"
-            )
-        );
+                " ms"));
 
-        // 新增 CPU 占用率
+        // CPU：系统整体 CPU 占用率（读 /proc/stat 计算）
         lines.push_back(
             format(
                 "CPU: ",
                 stats.resources.cpu_usage,
-                " %"
-            )
-        );
+                " %"));
 
-        // 新增 NPU 利用率
+        // NPU：RKNN 报告的 NPU 计算单元利用率
+        // 高利用率 ≈ NPU 饱和，低利用率说明模型小或帧间空闲多
         lines.push_back(
             format(
                 "NPU: ",
                 stats.resources.npu_usage,
-                " %"
-            )
-        );
+                " %"));
 
-        // 新增进程内存占用
+        // RSS：进程实际占用的物理内存（读 /proc/self/status VmRSS）
         lines.push_back(
             format(
                 "RSS: ",
                 stats.resources.rss_mb,
-                " MiB"
-            )
-        );
+                " MiB"));
     }
 
     return lines;
@@ -538,26 +541,30 @@ void VideoOverlay::draw_stats(const vector<string> &lines)
         draw_text(lines[i], 22, 40 + 26 * static_cast<int>(i), 0.65, WHITE);
 }
 
+// 更新 RGN 叠加层：绘制检测框、标签和性能统计
+// detections: YOLO 后处理输出的检测结果（归一化 float 坐标）
+// stats: 性能统计数据（AI FPS、各阶段耗时、CPU/NPU 占用等）
 void VideoOverlay::update(const vector<Detection> &detections,
                           const OverlayStats &stats)
 {
+    // ── 阶段 1：坐标过滤 + 置信度排序 + 截断 ──
+    // 后处理传入的预测框数量
+    size_t box_count = detections.size();
     current_boxes_.clear();
-    vector<const Detection *> sorted;
-    sorted.reserve(detections.size());
+    current_boxes_.reserve(box_count);
+
+    // convert_box: 把 YOLO 归一化坐标 [0,1] 映射为画布像素坐标 int
+    // 同时做边界 clamp + NaN 检查 + 面积为 0 过滤
     for (const auto &d : detections)
     {
         Box box{};
         if (convert_box(d, box))
-            sorted.push_back(&d);
+            current_boxes_.push_back(box); // 仅收集有效检测框的指针
     }
-    stable_sort(sorted.begin(), sorted.end(), [](auto a, auto b)
-                { return a->score > b->score; });
-    for (size_t i = 0; i < min(sorted.size(), static_cast<size_t>(max_boxes_)); ++i)
-    {
-        Box box{};
-        if (convert_box(*sorted[i], box))
-            current_boxes_.push_back(box);
-    }
+
+    // 按位置稳定排序（左上角 → 右下角）
+    // 目的：让 current_boxes_ 与 previous_boxes_ 的比较语义稳定
+    // 如果不排位置，同样一组框只是输出顺序不同就会被误判为"变化了"
     sort(current_boxes_.begin(), current_boxes_.end(), [](const Box &a, const Box &b)
          {
         if (a.x1 != b.x1) return a.x1 < b.x1;
@@ -565,19 +572,63 @@ void VideoOverlay::update(const vector<Detection> &detections,
         if (a.x2 != b.x2) return a.x2 < b.x2;
         if (a.y2 != b.y2) return a.y2 < b.y2;
         return a.confidence < b.confidence; });
+
+    // ── 阶段 2：生成性能统计文本 ──
+
     auto lines = make_stats_lines(stats, detections.size());
+    /*  ┌─────────────────────────────┐
+        │ AI FPS: 32.500              │
+        │ Video FPS: 30.000           │
+        │ Faces: 2                    │
+        │ Capture: 2.15 ms            │
+        │ Preprocess: 0.32 ms         │
+        │ Inference: 4.21 ms          │
+        │ Detect: 4.98 ms             │
+        │ Overlay: 0.08 ms            │
+        │ CPU: 12.3 %                 │
+        │ NPU: 28.7 %                 │
+        │ RSS: 45.2 MiB               │
+        └─────────────────────────────┘ */
+    // ── 阶段 3：脏检测（性能优化核心） ──
+    // 如果检测框坐标+置信度 和 性能统计文本 都和上次完全一致，
+    // 跳过整帧重绘（清屏 + 画框 + 画标签 + 画统计 + 上传），节省 ~0.5ms/帧
+    // 典型场景：30fps 视频中人脸不动时，30 帧里有 25+ 帧可以跳过重绘
+
     if (!dirty_ && current_boxes_ == previous_boxes_ && lines == previous_lines_)
         return;
+
     dirty_ = true;
+
+    // ── 阶段 4：画布绘制 ──
+
+    // 全屏清透明（RGN Alpha 混合后透明区域保持视频原貌）
+    // 虽然是 O(n) memset，但 ARM SIMD 优化后 640×640×4 ≈ 1.6MB 只需 ~0.1ms
     fill(pixels_.begin(), pixels_.end(), TRANSPARENT);
+
+    // 画检测框边框（每个框由上下左右四条填充矩形组成）
     for (const auto &box : current_boxes_)
         draw_box(box, GREEN);
+
+    // 画标签（黑色背景矩形 + OpenCV putText "Face 0.85"）
+    // OpenCV putText 直接操作 pixels_ 内存，无中间拷贝
     for (const auto &box : current_boxes_)
         draw_label(box);
+
+    // 画左上角性能统计面板（黑色背景 + 多行白字）
     draw_stats(lines);
+
+    // ── 阶段 5：上传 RGN + 保存状态 ──
+
+    // 把 pixels_ ARGB8888 位图注册给 RGN 硬件
+    // RGN 在后续每帧编码时自动 Alpha 混合到位 NV12 视频帧
+    // 注意：SetBitMap 只注册指针，不立即 memcpy，硬件编码时才真正读取
     upload_bitmap();
+
+    // swap 比拷贝高效：把 current_boxes_ 的内存直接交给 previous_boxes_
+    // current_boxes_ 随之变空，下一帧可以直接 push_back
     previous_boxes_.swap(current_boxes_);
     previous_lines_.swap(lines);
+
     dirty_ = false;
 }
 

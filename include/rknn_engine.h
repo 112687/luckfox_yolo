@@ -17,9 +17,13 @@ class RKNNEngine
 public:
     RKNNEngine(const string &model_path);
     ~RKNNEngine();
+
+
     // 禁止拷贝
     RKNNEngine(const RKNNEngine &) = delete;
     RKNNEngine &operator=(const RKNNEngine &) = delete;
+
+
     // 接收预处理后的图像，执行 NPU 推理
     InferenceTime infer(const cv::Mat& image);
 
@@ -34,21 +38,21 @@ public:
     InferenceTime infer_zero_copy();
 
 private:
-    rknn_context ctx_ = 0;
+    rknn_context ctx_ = 0;  // RKNN 上下文句柄 ,用于标识ctx_ 本身实际上只是一个占用 4 字节的无符号整数句柄
 
-    // 模型输入输出数量
+    // 模型输入 输出张量数量
     rknn_input_output_num io_num_{};
 
-    // 输入输出张量属性
+    // 输入输出张量属性  包含张量的形状、数据类型、缩放因子等信息
     vector<rknn_tensor_attr> input_attrs_;
     vector<rknn_tensor_attr> output_attrs_;
 
     // 查询模型输入输出属性
     void query_model_info();
 
-    // 输入输出张量内存
-    vector<rknn_tensor_mem *> input_mems_;
-    vector<rknn_tensor_mem *> output_mems_;
+    // 输入输出张量内存  用于存储输入图像和推理结果
+    vector<rknn_tensor_mem *> input_mems_; // 已分配的并绑定的输入张量内存
+    vector<rknn_tensor_mem *> output_mems_; // 已分配的并绑定的输出张量内存
 
     // 分配并绑定张量内存
     void init_memory();

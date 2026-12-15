@@ -219,3 +219,8 @@ RKMPI Example 优先查找 `luckfox_pico_rtsp_opencv`、`luckfox_pico_rtsp_openc
 注意：官方调用示例不等于底层库完整源码。RKNN Runtime、Rockit 等部分实现可能仅提供预编译库与头文件。官方 YOLO 示例的输出格式也不一定与当前模型一致，不应直接照搬后处理。以上仓库与路径为学习参考，尚未逐一核对本地版本。
 
 **当前下一步：从 `apps/main.cc` 开始复盘整个项目，不再新增功能。**
+
+
+
+![alt text](image.png)
+

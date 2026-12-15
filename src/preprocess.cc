@@ -301,7 +301,12 @@ void RGAPreprocessor::prepare_buffers(
     }
 }
 
-// RGA Letterbox 零拷贝预处理
+/**
+ * @brief RGA Letterbox 零拷贝预处理
+ * 
+ * @param src 输入图像
+ * @return LetterboxInfo 预处理信息
+ */
 LetterboxInfo RGAPreprocessor::process(
     const cv::Mat &src)
 {
@@ -433,7 +438,12 @@ LetterboxInfo RGAPreprocessor::process(
     // 只返回后处理需要的坐标信息
     return {scale, left, top};
 }
-
+/**
+ * @brief RGA 视频零拷贝预处理
+ * 
+ * @param frame 输入视频帧
+ * @return LetterboxInfo 预处理信息
+ */
 LetterboxInfo RGAPreprocessor::process(
     const VIDEO_FRAME_INFO_S &frame)
 {
@@ -456,6 +466,7 @@ LetterboxInfo RGAPreprocessor::process(
         );
     }
 
+    // 获取原始帧分辨率
     int width = vf.u32Width;
     int height = vf.u32Height;
 
@@ -477,9 +488,10 @@ LetterboxInfo RGAPreprocessor::process(
         );
     }
 
-    // 获取 VI 视频帧 DMA-BUF
+    // 获取 VI 视频帧 DMA-BUF 文件描述符
     int fd = RK_MPI_MB_Handle2Fd(vf.pMbBlk);
 
+    // 获取 VI 视频帧 DMA-BUF 大小
     auto size = RK_MPI_MB_GetSize(vf.pMbBlk);
 
     size_t required_size =
@@ -524,19 +536,10 @@ LetterboxInfo RGAPreprocessor::process(
     int top = (target_h_ - resize_h) / 2;
     int bottom = target_h_ - resize_h - top;
 
-    bool need_padding =
-        left || right || top || bottom;
+    bool need_padding =left || right || top || bottom;
+        
 
-    // 只有需要填充时才分配中间缓冲区
-    if (need_padding)
-    {
-        prepare_video_buffer(
-            resize_w,
-            resize_h
-        );
-    }
-
-    // 导入摄像头 DMA-BUF
+    // 通过 DMA-BUF 文件描述符，将摄像头图像缓冲区导入 RGA
     rga_buffer_handle_t src_handle =
         importbuffer_fd(fd, size);
 
@@ -549,7 +552,7 @@ LetterboxInfo RGAPreprocessor::process(
 
     try
     {
-        // 封装 NV12 视频帧
+        // 封装 NV12 视频帧 成 RGA 图像缓冲区
         rga_buffer_t src = wrapbuffer_handle(
             src_handle,
             width,
@@ -563,11 +566,18 @@ LetterboxInfo RGAPreprocessor::process(
 
         if (need_padding)
         {
+            // 准备 RGA 图像缓冲区
+            prepare_video_buffer(resize_w, resize_h);
             // NV12 -> RGB888 + Resize
             ret = imresize(
                 src,
                 video_resize_buffer_.image
             );
+            //根据 Letterbox 缩放比例，将 RGA 图像缓冲区的图像缩放为目标尺寸
+            // RGA 内部：
+            //   NV12 (src) → RGB 颜色空间转换
+            //   640×480 → 320×240 缩放
+            //   写入 video_resize_buffer_ 的 DMA-BUF
 
             if (ret != IM_STATUS_SUCCESS)
             {
@@ -578,14 +588,15 @@ LetterboxInfo RGAPreprocessor::process(
 
             // Padding 直接写入 RKNN 输入内存
             ret = immakeBorder(
-                video_resize_buffer_.image,
-                rknn_image_,
+                video_resize_buffer_.image, //缩放后的RGB图
+
+                rknn_image_, //目标:RKNN输入张量DMA-BUF内存
                 top,
                 bottom,
                 left,
                 right,
-                IM_BORDER_CONSTANT,
-                0x72727272
+                IM_BORDER_CONSTANT, //填充模式:常量填充
+                0x72727272 //填充颜色:灰色填充
             );
 
             if (ret != IM_STATUS_SUCCESS)

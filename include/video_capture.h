@@ -20,9 +20,12 @@ public:
 
     ~VICapture();
 
-    // 禁止复制，避免硬件资源重复释放
+    // 禁止拷贝构造函数和赋值运算符，避免硬件资源重复释放
     VICapture(const VICapture &) = delete;
     VICapture &operator=(const VICapture &) = delete;
+
+
+
 
     // 获取视频帧
     VIDEO_FRAME_INFO_S get_frame(int timeout_ms = 1000);

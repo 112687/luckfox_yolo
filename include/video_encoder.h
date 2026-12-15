@@ -12,7 +12,7 @@ public:
         int height = 720,
         int bitrate = 2048,
         int gop = 30,
-        int chn_id = 0
+        int chn_id = 0 // VENC 通道编号
     );
 
     ~VideoEncoder();

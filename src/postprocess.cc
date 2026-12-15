@@ -97,8 +97,16 @@ vector<Detection> nms(
     vector<Detection> detections,
     float iou_threshold)
 {
-    // 根据置信度排序
-    stable_sort(
+
+    /***
+     * @brief 非极大值抑制（NMS） 筛选出最终的检测框
+     * @param detections 输入的检测框向量
+     * @param iou_threshold IOU阈值
+     * @return vector<Detection> 最终的检测框向量
+     */
+    // 根据置信度排序 从高到低
+    // 确保排序的稳定性，即相同置信度的检测框顺序保持不变
+       stable_sort(
         detections.begin(),
         detections.end(),
         [](const Detection &box1, const Detection &box2)
@@ -129,7 +137,7 @@ vector<Detection> nms(
                 continue;
             }
 
-            // 计算当前检测框与当前检测框的IOU
+            //当前保留框 i 与后续候选框 j 的重叠程度IOU
             float iou_value = iou(detections[i], detections[j]);
 
             // 如果重叠度超过阈值

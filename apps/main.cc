@@ -419,7 +419,7 @@ int main(int argc, char **argv)
             2048,
             30);
 
-        // 4. 初始化 RTSP 服务
+        // 4. 初始化 RTSP 服务，监听端口为 554 端口，路径为 /live/0
         RTSPServer server(554, "/live/0");
 
         // 5. 自动绑定 VI 与 VENC
@@ -429,7 +429,6 @@ int main(int argc, char **argv)
         VideoOverlay overlay(
             1280, // 视频宽度
             720,  // 视频高度
-            8,    // 最大检测框数量
             4,    // 边框宽度
             0     // VENC 通道
         );
@@ -449,12 +448,12 @@ int main(int argc, char **argv)
         cout << "================================="
              << endl;
 
-        // 7. 创建 AI 检测子线程
+        // 7. 创建 AI 检测子线程  负责从 VI 采集视频帧，进行 AI 检测，将检测结果叠加到视频上
         thread detection_thread(
-            detection_loop,
-            ref(capture),
-            ref(detector),
-            ref(overlay));
+            detection_loop, // 检测循环函数
+            ref(capture), // 视频采集
+            ref(detector), // AI 检测器
+            ref(overlay)); // 视频叠加模块
 
         // 8. 主线程负责视频推流
         try

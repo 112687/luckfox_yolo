@@ -35,7 +35,6 @@ public:
     explicit VideoOverlay(
         int width = 1280,
         int height = 720,
-        int max_boxes = 8,
         int border_width = 4,
         int venc_chn = 0
     );
@@ -141,7 +140,6 @@ private:
     int width_;
     int height_;
 
-    int max_boxes_;
     int border_width_;
 
     // RGN 句柄
