@@ -195,16 +195,16 @@ InferenceTime RKNNEngine::infer_zero_copy()
 
     return time;
 }
-vector<float> RKNNEngine::get_output(uint32_t index) const
+vector<float> RKNNEngine::get_output(
+    uint32_t index,
+    const vector<size_t> *indices) const
 {
-    /**  读取某个输出张量并反量化 */
     // 检查输出索引
     if (index >= output_mems_.size())
     {
         throw runtime_error("Invalid output index");
     }
 
-    // 获取输出张量属性和内存
     const auto &output_attr = output_attrs_[index];
     const auto &output_mem = output_mems_[index];
 
@@ -215,7 +215,7 @@ vector<float> RKNNEngine::get_output(uint32_t index) const
         throw runtime_error("Invalid output memory");
     }
 
-    // 检查量化类型 检查输出类型是否为 INT8，量化方式是否为非对称仿射量化
+    // 检查量化类型
     if (output_attr.type != RKNN_TENSOR_INT8 ||
         output_attr.qnt_type !=
             RKNN_TENSOR_QNT_AFFINE_ASYMMETRIC)
@@ -232,10 +232,50 @@ vector<float> RKNNEngine::get_output(uint32_t index) const
         throw runtime_error("Unsupported output memory layout");
     }
 
-    // 提前分配反量化输出空间
-    vector<float> output(output_attr.n_elems);
+    size_t channels = 1;
+    size_t n = output_attr.n_elems;
+    size_t k = n;
 
-    // CPU 读取 NPU 输出前同步 Cache 确保能看到 DMAPU 最近的写入
+    // 按需反量化
+    if (indices != nullptr)
+    {
+        // 检查张量形状：[1, C, N]
+        if (output_attr.n_dims != 3 ||
+            output_attr.dims[0] != 1)
+        {
+            throw runtime_error("Invalid selective output shape");
+        }
+
+        channels = output_attr.dims[1];
+        n = output_attr.dims[2];
+        k = indices->size();
+
+        if (channels == 0 || n == 0 ||
+            channels * n != output_attr.n_elems)
+        {
+            throw runtime_error("Invalid output dimensions");
+        }
+
+        // 提前检查原始候选框索引
+        for (size_t i : *indices)
+        {
+            if (i >= n)
+            {
+                throw runtime_error("Invalid candidate index");
+            }
+        }
+
+        // 没有候选框，不读取回归张量
+        if (k == 0)
+        {
+            return {};
+        }
+    }
+
+    // 分配压缩后的输出空间
+    vector<float> output(channels * k);
+
+    // CPU 读取前同步 Cache
     if (dma_sync_device_to_cpu(output_mem->fd) != 0)
     {
         throw runtime_error("Output sync START failed");
@@ -244,16 +284,37 @@ vector<float> RKNNEngine::get_output(uint32_t index) const
     const auto *data =
         static_cast<const int8_t *>(output_mem->virt_addr);
 
-    // INT8 反量化
-    for (uint32_t i = 0; i < output_attr.n_elems; i++)
+    if (indices == nullptr)
     {
-        output[i] = dequantize(
-            data[i],
-            output_attr.zp,
-            output_attr.scale);
+        // 全量反量化
+        for (size_t i = 0; i < n; ++i)
+        {
+            output[i] = dequantize(
+                data[i],
+                output_attr.zp,
+                output_attr.scale
+            );
+        }
+    }
+    else
+    {
+        // 按需反量化：[C, N] -> [C, K]
+        for (size_t c = 0; c < channels; ++c)
+        {
+            for (size_t j = 0; j < k; ++j)
+            {
+                size_t i = (*indices)[j];
+
+                output[c * k + j] = dequantize(
+                    data[c * n + i],
+                    output_attr.zp,
+                    output_attr.scale
+                );
+            }
+        }
     }
 
-    // CPU 读取结束 同步 Cache 确保 NPU/DMA 能看到 CPU 刚读的数据
+    // CPU 读取结束后同步
     if (dma_sync_cpu_to_device(output_mem->fd) != 0)
     {
         throw runtime_error("Output sync END failed");
@@ -307,7 +368,44 @@ void RKNNEngine::query_model_info()
         {
             throw runtime_error("rknn_query failed" + to_string(ret));
         }
+
+
+        const auto &attr = output_attrs_[i];
+
+    cout << "\nOutput Tensor " << i << endl;
+
+    cout << "name: " << attr.name << endl;
+
+    cout << "dims: [";
+
+    for (uint32_t j = 0; j < attr.n_dims; j++)
+    {
+        cout << attr.dims[j];
+
+        if (j + 1 < attr.n_dims)
+        {
+            cout << ", ";
+        }
     }
+
+    cout << "]" << endl;
+
+    cout << "fmt: " << attr.fmt << endl;
+    cout << "type: " << attr.type << endl;
+    cout << "qnt_type: " << attr.qnt_type << endl;
+    cout << "n_elems: " << attr.n_elems << endl;
+    cout << "size: " << attr.size << endl;
+    cout << "size_with_stride: "
+        << attr.size_with_stride << endl;
+    cout << "w_stride: " << attr.w_stride << endl;
+    cout << "zp: " << attr.zp << endl;
+    cout << "scale: " << attr.scale << endl;
+    }
+
+    
+
+
+
 }
 
 void RKNNEngine::init_memory()

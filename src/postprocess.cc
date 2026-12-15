@@ -3,7 +3,192 @@
 #include <algorithm>
 #include <vector>
 #include <stdexcept>
+#include <cmath>
+#include <array>
 using namespace std;
+
+
+// 根据置信度筛选有效候选框的原始索引
+// 根据置信度筛选有效候选框的原始索引
+vector<size_t> filter_indices(
+    const vector<float> &scores,
+    float score_threshold)
+{
+    vector<size_t> indices;
+
+    for (size_t i = 0; i < scores.size(); i++)
+    {
+        if (scores[i] < score_threshold)
+        {
+            continue;
+        }
+
+        indices.push_back(i);
+    }
+
+    return indices;
+}
+vector<float> dfl_decode(
+    const vector<float> &reg_output,
+    size_t num_boxes,
+    int reg_max)
+{
+    // 检查输入参数
+    if (reg_max <= 0 ||
+        reg_output.size() != 4 * reg_max * num_boxes)
+    {
+        throw runtime_error("Invalid DFL input");
+    }
+
+    // 输出形状：[4, K]
+    vector<float> distances(4 * num_boxes, 0.0f);
+
+    // 遍历四个方向
+    for (int d = 0; d < 4; d++)
+    {
+        // 遍历筛选后的候选框
+        for (size_t j = 0; j < num_boxes; j++)
+        {
+            size_t base =
+                d * reg_max * num_boxes + j;
+
+            // 1. 获取最大值
+            float max_value = reg_output[base];
+
+            for (int k = 1; k < reg_max; k++)
+            {
+                max_value = max(
+                    max_value,
+                    reg_output[base + k * num_boxes]
+                );
+            }
+
+            float sum_exp = 0.0f;
+            float weighted_sum = 0.0f;
+
+            // 2. Softmax 和加权求和
+            for (int k = 0; k < reg_max; k++)
+            {
+                float value =
+                    reg_output[base + k * num_boxes];
+
+                float exp_value =
+                    exp(value - max_value);
+
+                sum_exp += exp_value;
+                weighted_sum += k * exp_value;
+            }
+
+            // 3. 保存距离期望
+            distances[d * num_boxes + j] =
+                weighted_sum / sum_exp;
+        }
+    }
+
+    return distances;
+}
+
+struct AnchorData
+{
+    vector<float> x;
+    vector<float> y;
+    vector<float> strides;
+};
+
+static AnchorData make_anchors(int input_size = 320)
+{
+    AnchorData anchors;
+
+    const array<int, 3> strides = {8, 16, 32};
+
+    for (int stride : strides)
+    {
+        int h = input_size / stride;
+        int w = input_size / stride;
+
+        for (int y = 0; y < h; y++)
+        {
+            for (int x = 0; x < w; x++)
+            {
+                anchors.x.push_back(x + 0.5f);
+                anchors.y.push_back(y + 0.5f);
+
+                anchors.strides.push_back(
+                    static_cast<float>(stride)
+                );
+            }
+        }
+    }
+
+    return anchors;
+}
+
+static vector<float> bbox_decode(
+    const vector<float> &distances,
+    const AnchorData &anchors,
+    const vector<size_t> &indices)
+{
+    // 原始候选框数量
+    size_t n = anchors.x.size();
+
+    // 筛选后的候选框数量
+    size_t selected_count = indices.size();
+
+    // 检查输入参数
+    if (n == 0 ||
+        anchors.y.size() != n ||
+        anchors.strides.size() != n ||
+        distances.size() != 4 * selected_count)
+    {
+        throw runtime_error("Invalid BBox input");
+    }
+
+    // 输出形状：[4, selected_count]
+    vector<float> boxes(4 * selected_count);
+
+    for (size_t j = 0; j < selected_count; j++)
+    {
+        // 获取原始候选框索引
+        size_t i = indices[j];
+
+        if (i >= n)
+        {
+            throw runtime_error("Invalid candidate index");
+        }
+
+        // 获取筛选后的 DFL 距离
+        float l = distances[j];
+        float t = distances[selected_count + j];
+        float r = distances[2 * selected_count + j];
+        float b = distances[3 * selected_count + j];
+
+        // 根据原始索引获取 Anchor 和 Stride
+        float ax = anchors.x[i];
+        float ay = anchors.y[i];
+        float stride = anchors.strides[i];
+
+        // ltrb 转换为 xyxy
+        float x1 = ax - l;
+        float y1 = ay - t;
+        float x2 = ax + r;
+        float y2 = ay + b;
+
+        // xyxy 转换为 xywh
+        boxes[j] =
+            (x1 + x2) * 0.5f * stride;
+
+        boxes[selected_count + j] =
+            (y1 + y2) * 0.5f * stride;
+
+        boxes[2 * selected_count + j] =
+            (x2 - x1) * stride;
+
+        boxes[3 * selected_count + j] =
+            (y2 - y1) * stride;
+    }
+
+    return boxes;
+}
 
 vector<Detection> filter_boxes(
     const vector<float> &boxes,
@@ -201,21 +386,171 @@ vector<Detection> postprocess(
     int original_w,
     int original_h,
     float score_threshold,
-    float iou_threshold)
+    float iou_threshold,
+    const vector<size_t> *selected_indices)
 {
-    // 置信度筛选及坐标格式转换
-    auto detections = filter_boxes(
-        boxes, scores, score_threshold);
+    const size_t num_boxes = scores.size();
+    const int reg_max = 16;
 
-    // 非极大值抑制
-    detections = nms(detections, iou_threshold);
+    if (num_boxes != 2100)
+    {
+        throw runtime_error(
+            "Invalid number of candidates"
+        );
+    }
 
-    // 还原检测框坐标
+    // 获取原始候选框索引
+    vector<size_t> indices =
+        selected_indices != nullptr
+            ? *selected_indices
+            : filter_indices(scores, score_threshold);
+
+    const size_t k = indices.size();
+
+    // 检查候选框索引
+    for (size_t i : indices)
+    {
+        if (i >= num_boxes)
+        {
+            throw runtime_error("Invalid candidate index");
+        }
+    }
+
+    // 没有有效候选框
+    if (k == 0)
+    {
+        return {};
+    }
+
+    // 获取筛选后的置信度
+    vector<float> selected_scores;
+    selected_scores.reserve(k);
+
+    for (size_t i : indices)
+    {
+        selected_scores.push_back(scores[i]);
+    }
+
+    vector<Detection> detections;
+
+    // 1. 按需反量化模式
+    if (selected_indices != nullptr)
+    {
+        // 旧模型：[4, K]
+        if (boxes.size() == 4 * k)
+        {
+            detections = filter_boxes(
+                boxes,
+                selected_scores,
+                score_threshold
+            );
+        }
+
+        // 新模型：[64, K]
+        else if (boxes.size() == 4 * reg_max * k)
+        {
+            auto distances = dfl_decode(
+                boxes,
+                k,
+                reg_max
+            );
+
+            static const AnchorData anchors =
+                make_anchors(320);
+
+            auto decoded_boxes = bbox_decode(
+                distances,
+                anchors,
+                indices
+            );
+
+            detections = filter_boxes(
+                decoded_boxes,
+                selected_scores,
+                score_threshold
+            );
+        }
+        else
+        {
+            throw runtime_error(
+                "Invalid selective regression output"
+            );
+        }
+    }
+
+    // 2. 兼容原来的全量反量化模式
+    else
+    {
+        // 旧模型：[4, 2100]
+        if (boxes.size() == 4 * num_boxes)
+        {
+            detections = filter_boxes(
+                boxes,
+                scores,
+                score_threshold
+            );
+        }
+
+        // 新模型：[64, 2100]
+        else if (boxes.size() ==
+                 4 * reg_max * num_boxes)
+        {
+            // 提取有效候选框的回归数据
+            vector<float> selected_boxes(
+                4 * reg_max * k
+            );
+
+            for (size_t c = 0; c < 4 * reg_max; c++)
+            {
+                for (size_t j = 0; j < k; j++)
+                {
+                    selected_boxes[c * k + j] =
+                        boxes[c * num_boxes + indices[j]];
+                }
+            }
+
+            auto distances = dfl_decode(
+                selected_boxes,
+                k,
+                reg_max
+            );
+
+            static const AnchorData anchors =
+                make_anchors(320);
+
+            auto decoded_boxes = bbox_decode(
+                distances,
+                anchors,
+                indices
+            );
+
+            detections = filter_boxes(
+                decoded_boxes,
+                selected_scores,
+                score_threshold
+            );
+        }
+        else
+        {
+            throw runtime_error(
+                "Unsupported regression output size"
+            );
+        }
+    }
+
+    // 3. NMS
+    detections = nms(
+        detections,
+        iou_threshold
+    );
+
+    // 4. 坐标还原
     scale_boxes(
         detections,
         result,
         original_w,
-        original_h);
+        original_h
+    );
 
     return detections;
 }

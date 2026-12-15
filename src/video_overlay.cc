@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <sstream>
 #include <iomanip>
+#include <chrono>
 #include <opencv2/imgproc.hpp>
 using namespace std;
 
@@ -66,10 +67,7 @@ VideoOverlay::VideoOverlay(
     venc_chn_.s32DevId = 0;         // 设备 ID
     venc_chn_.s32ChnId = venc_chn;  // VENC 通道编号
 
-    // 一次性分配全屏位图  全屏画布，用于绘制检测框、标签和性能统计信息
-    pixels_.resize(
-        static_cast<size_t>(width_) * height_,
-        TRANSPARENT);
+
 
     try
     {
@@ -170,7 +168,9 @@ void VideoOverlay::init()
 
     attached_ = true;
 
-    // 4. 上传初始透明位图
+    // 4. 初始化透明画布
+    acquire_canvas();
+    clear_canvas();
     upload_bitmap();
 
     cout << "VideoOverlay initialized"
@@ -184,32 +184,42 @@ void VideoOverlay::init()
          << border_width_
          << endl;
 
-    cout << "Bitmap memory: "
-         << pixels_.size() *
-                sizeof(uint32_t) /
-                1024.0 / 1024.0
-         << " MiB"
-         << endl;
+
 }
 
-// 上传全屏位图
+// 获取并提交 SDK 画布
+void VideoOverlay::acquire_canvas()
+{
+    canvas_pixels_ = nullptr;
+    canvas_stride_ = 0;
+    RGN_CANVAS_INFO_S info{};
+    check_ret(RK_MPI_RGN_GetCanvasInfo(handle_, &info),
+              "RK_MPI_RGN_GetCanvasInfo");
+    if (!info.u64VirAddr ||
+        info.enPixelFmt != RK_FMT_ARGB8888 ||
+        info.stSize.u32Width != static_cast<RK_U32>(width_) ||
+        info.stSize.u32Height != static_cast<RK_U32>(height_) ||
+        info.u32VirWidth < static_cast<RK_U32>(width_) ||
+        info.u32VirHeight < static_cast<RK_U32>(height_))
+        throw runtime_error("Unexpected RGN canvas layout");
+    canvas_pixels_ = reinterpret_cast<uint32_t *>(
+        static_cast<uintptr_t>(info.u64VirAddr));
+    canvas_stride_ = info.u32VirWidth;
+}
+
+void VideoOverlay::clear_canvas()
+{
+    for (int y = 0; y < height_; ++y)
+        fill_n(canvas_pixels_ + static_cast<size_t>(y) * canvas_stride_,
+               width_, TRANSPARENT);
+}
+
 void VideoOverlay::upload_bitmap()
 {
-    BITMAP_S bitmap{};
-
-    bitmap.enPixelFormat =
-        RK_FMT_ARGB8888;
-
-    bitmap.u32Width = width_;
-    bitmap.u32Height = height_;
-
-    bitmap.pData = pixels_.data();
-
-    check_ret(
-        RK_MPI_RGN_SetBitMap(
-            handle_,
-            &bitmap),
-        "RK_MPI_RGN_SetBitMap");
+    // 提交后不再访问本次获取的画布地址
+    canvas_pixels_ = nullptr;
+    canvas_stride_ = 0;
+    check_ret(RK_MPI_RGN_UpdateCanvas(handle_), "RK_MPI_RGN_UpdateCanvas");
 }
 
 // 填充矩形区域
@@ -238,8 +248,8 @@ void VideoOverlay::fill_rect(
     for (int y = y1; y < y2; ++y)
     {
         auto *row =
-            pixels_.data() +
-            static_cast<size_t>(y) * width_ +
+            canvas_pixels_ +
+            static_cast<size_t>(y) * canvas_stride_ +
             x1;
 
         fill_n(
@@ -373,7 +383,7 @@ bool VideoOverlay::convert_box(
 void VideoOverlay::draw_text(const string &text, int x, int y,
                              double scale, uint32_t color)
 {
-    cv::Mat canvas(height_, width_, CV_8UC4, pixels_.data());
+    cv::Mat canvas(height_, width_, CV_8UC4, canvas_pixels_, canvas_stride_ * sizeof(uint32_t));
     cv::Scalar scalar(color & 255, (color >> 8) & 255,
                       (color >> 16) & 255, (color >> 24) & 255);
     cv::putText(canvas, text, cv::Point(x, y), cv::FONT_HERSHEY_SIMPLEX,
@@ -528,17 +538,131 @@ vector<string> VideoOverlay::make_stats_lines(
 
 void VideoOverlay::draw_stats(const vector<string> &lines)
 {
-    int w = 0;
-    for (const auto &line : lines)
+    // 缓存上一次绘制的性能统计文本
+    static thread_local vector<string> cached_lines;
+
+    // 缓存性能统计面板
+    static thread_local cv::Mat cached_panel;
+
+    // 性能文本发生变化时，重新生成缓存
+    if (cached_panel.empty() || lines != cached_lines)
     {
-        int baseline = 0;
-        w = max(w, cv::getTextSize(line, cv::FONT_HERSHEY_SIMPLEX,
-                                   0.65, 1, &baseline)
-                       .width);
+        int w = 0;
+
+        // 计算面板所需宽度
+        for (const auto &line : lines)
+        {
+            int baseline = 0;
+
+            auto size = cv::getTextSize(
+                line,
+                cv::FONT_HERSHEY_SIMPLEX,
+                0.65,
+                1,
+                &baseline
+            );
+
+            w = max(w, size.width);
+        }
+
+        // 面板尺寸
+        int panel_width = w + 20;
+
+        int panel_height =
+            20 + 26 * static_cast<int>(lines.size());
+
+        // 创建黑色背景面板
+        cached_panel.create(
+            panel_height,
+            panel_width,
+            CV_8UC4
+        );
+
+        cached_panel.setTo(
+            cv::Scalar(
+                BLACK & 255,
+                (BLACK >> 8) & 255,
+                (BLACK >> 16) & 255,
+                (BLACK >> 24) & 255
+            )
+        );
+
+        // 白色文字
+        cv::Scalar text_color(
+            WHITE & 255,
+            (WHITE >> 8) & 255,
+            (WHITE >> 16) & 255,
+            (WHITE >> 24) & 255
+        );
+
+        // 将性能统计文字绘制到缓存面板
+        for (size_t i = 0; i < lines.size(); ++i)
+        {
+            cv::putText(
+                cached_panel,
+                lines[i],
+                cv::Point(
+                    10,
+                    28 + 26 * static_cast<int>(i)
+                ),
+                cv::FONT_HERSHEY_SIMPLEX,
+                0.65,
+                text_color,
+                1,
+                cv::LINE_8
+            );
+        }
+
+        // 保存本次文本
+        cached_lines = lines;
     }
-    fill_rect(12, 12, 32 + w, 32 + 26 * static_cast<int>(lines.size()), BLACK);
-    for (size_t i = 0; i < lines.size(); ++i)
-        draw_text(lines[i], 22, 40 + 26 * static_cast<int>(i), 0.65, WHITE);
+
+    // 性能面板在全屏画布中的位置
+    const int x = 12;
+    const int y = 12;
+
+    // 检查画布边界
+    int copy_width = min(
+        cached_panel.cols,
+        width_ - x
+    );
+
+    int copy_height = min(
+        cached_panel.rows,
+        height_ - y
+    );
+
+    if (copy_width <= 0 || copy_height <= 0)
+    {
+        return;
+    }
+
+    // 引用原有 RGN 全屏位图内存
+    cv::Mat canvas(
+        height_,
+        width_,
+        CV_8UC4,
+        canvas_pixels_, canvas_stride_ * sizeof(uint32_t)
+    );
+
+    // 缓存面板区域
+    cv::Rect src_roi(
+        0,
+        0,
+        copy_width,
+        copy_height
+    );
+
+    // 全屏画布中的目标区域
+    cv::Rect dst_roi(
+        x,
+        y,
+        copy_width,
+        copy_height
+    );
+
+    // 直接复制缓存面板，避免重复绘制文字
+    cached_panel(src_roi).copyTo(canvas(dst_roi));
 }
 
 // 更新 RGN 叠加层：绘制检测框、标签和性能统计
@@ -599,30 +723,53 @@ void VideoOverlay::update(const vector<Detection> &detections,
 
     dirty_ = true;
 
-    // ── 阶段 4：画布绘制 ──
-
-    // 全屏清透明（RGN Alpha 混合后透明区域保持视频原貌）
-    // 虽然是 O(n) memset，但 ARM SIMD 优化后 640×640×4 ≈ 1.6MB 只需 ~0.1ms
-    fill(pixels_.begin(), pixels_.end(), TRANSPARENT);
-
-    // 画检测框边框（每个框由上下左右四条填充矩形组成）
+    using Clock = chrono::steady_clock;
+    const auto start = Clock::now();
+    acquire_canvas();
+    const auto t0 = Clock::now();
+    clear_canvas();
+    const auto t1 = Clock::now();
     for (const auto &box : current_boxes_)
         draw_box(box, GREEN);
-
-    // 画标签（黑色背景矩形 + OpenCV putText "Face 0.85"）
-    // OpenCV putText 直接操作 pixels_ 内存，无中间拷贝
+    const auto t2 = Clock::now();
     for (const auto &box : current_boxes_)
         draw_label(box);
-
-    // 画左上角性能统计面板（黑色背景 + 多行白字）
+    const auto t3 = Clock::now();
     draw_stats(lines);
-
-    // ── 阶段 5：上传 RGN + 保存状态 ──
-
-    // 把 pixels_ ARGB8888 位图注册给 RGN 硬件
-    // RGN 在后续每帧编码时自动 Alpha 混合到位 NV12 视频帧
-    // 注意：SetBitMap 只注册指针，不立即 memcpy，硬件编码时才真正读取
+    const auto t4 = Clock::now();
     upload_bitmap();
+    const auto t5 = Clock::now();
+
+    // 每30次实际重绘输出一次平均耗时（不含脏检测跳过的帧）。
+    auto elapsed_ms = [](auto a, auto b) {
+        return chrono::duration<double, milli>(b - a).count();
+    };
+    static thread_local size_t count = 0;
+    static thread_local double sums[6] = {};
+    sums[5] += elapsed_ms(start, t0);
+    sums[0] += elapsed_ms(t0, t1);
+    sums[1] += elapsed_ms(t1, t2);
+    sums[2] += elapsed_ms(t2, t3);
+    sums[3] += elapsed_ms(t3, t4);
+    sums[4] += elapsed_ms(t4, t5);
+    if (++count == 30)
+    {
+        ostringstream report;
+        report << fixed << setprecision(3)
+               << "\n========== Overlay Profile (30 redraws) ==========\n"
+               << "Boxes (last frame): " << current_boxes_.size() << "\n"
+               << "GetCanvas: " << sums[5] / count << " ms\n"
+               << "Clear:  " << sums[0] / count << " ms\n"
+               << "Box:    " << sums[1] / count << " ms\n"
+               << "Label:  " << sums[2] / count << " ms\n"
+               << "Stats:  " << sums[3] / count << " ms\n"
+               << "UpdateCanvas: " << sums[4] / count << " ms\n"
+               << "Total:  " << (sums[0]+sums[1]+sums[2]+sums[3]+sums[4]+sums[5]) / count << " ms\n"
+               << "=================================================\n";
+        cout << report.str();
+        count = 0;
+        for (auto &sum : sums) sum = 0.0;
+    }
 
     // swap 比拷贝高效：把 current_boxes_ 的内存直接交给 previous_boxes_
     // current_boxes_ 随之变空，下一帧可以直接 push_back
@@ -635,7 +782,8 @@ void VideoOverlay::update(const vector<Detection> &detections,
 void VideoOverlay::clear()
 {
     dirty_ = true;
-    fill(pixels_.begin(), pixels_.end(), TRANSPARENT);
+    acquire_canvas();
+    clear_canvas();
     upload_bitmap();
     previous_boxes_.clear();
     current_boxes_.clear();

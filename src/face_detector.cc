@@ -155,13 +155,41 @@ std::vector<Detection> FaceDetector::inference(
 
     auto t0 = std::chrono::steady_clock::now();
 
-    // 2. 获取模型输出并反量化
-    auto boxes = engine_.get_output(0);
+    // 2. 优先获取分类分支并反量化
     auto scores = engine_.get_output(1);
+
+    // 3. 置信度前置过滤
+    auto indices = filter_indices(
+        scores,
+        conf_threshold_
+    );
+
+    // 4. 按需反量化回归分支
+    auto boxes = engine_.get_output(
+        0,
+        &indices
+    );
 
     auto t1 = std::chrono::steady_clock::now();
 
-    // 3. YOLO 后处理
+    // 首帧调试信息
+    static bool printed = false;
+
+    if (!printed)
+    {
+        std::cout << "scores size: "
+                  << scores.size() << std::endl;
+
+        std::cout << "Selected candidates: "
+                  << indices.size() << std::endl;
+
+        std::cout << "Selective boxes size: "
+                  << boxes.size() << std::endl;
+
+        printed = true;
+    }
+
+    // 5. YOLO 后处理
     auto detections = postprocess(
         boxes,
         scores,
@@ -169,12 +197,13 @@ std::vector<Detection> FaceDetector::inference(
         original_w,
         original_h,
         conf_threshold_,
-        iou_threshold_
+        iou_threshold_,
+        &indices
     );
 
     auto t2 = std::chrono::steady_clock::now();
 
-    // 4. 记录各阶段耗时
+    // 6. 记录各阶段耗时
     time_.copy_ms = inference_time.copy_ms;
 
     time_.inference_ms =

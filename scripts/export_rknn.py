@@ -1,58 +1,56 @@
-import re
 from pathlib import Path
 from rknn.api import RKNN
 
-rknn = RKNN(verbose=True, verbose_file="rknn_face_raw_reg_build.log")
+
+ONNX_PATH = "models/yolov5_face.onnx"
+RKNN_PATH = "models/yolov5_face_raw_reg_mmse.rknn"
+DATASET_PATH = "datasets/face_dataset.txt"
 
 
-def check_ret(ret, stage):
+def check_ret(ret, message):
     if ret != 0:
-        raise RuntimeError(f"{stage}失败，错误码: {ret}")
+        raise RuntimeError(f"{message} failed: {ret}")
 
 
-try:
-    # 1. 配置量化参数
-    ret = rknn.config(
-        target_platform="rv1106",
-        mean_values=[[0, 0, 0]],
-        std_values=[[255, 255, 255]],
-        quantized_dtype="asymmetric_quantized-8",
-        quantized_algorithm="normal",
-    )
-    check_ret(ret, "模型配置")
+def main():
+    rknn = RKNN(verbose=True)
 
-    # 2. 加载 ONNX 并指定输出节点
-    ret = rknn.load_onnx(
-        model="models/yolov5_face.onnx",
-        outputs=[
-            "/model.24/Split_output_0",
-            "/model.24/Sigmoid_output_0",
-        ],
-    )
-    check_ret(ret, "ONNX 加载")
+    try:
+        # 1. 量化配置
+        ret = rknn.config(
+            mean_values=[[0, 0, 0]],
+            std_values=[[255, 255, 255]],
+            target_platform="rv1106",
+            quantized_dtype="asymmetric_quantized-8",
+            quantized_algorithm="mmse",
+        )
+        check_ret(ret, "Config")
 
-    # 3. INT8 量化
-    ret = rknn.build(
-        do_quantization=True,
-        dataset="datasets/face_dataset.txt",
-    )
-    check_ret(ret, "INT8 量化")
+        # 2. 加载 ONNX 并裁剪计算图
+        ret = rknn.load_onnx(
+            model=ONNX_PATH,
+            outputs=["/model.24/Split_output_0", "/model.24/Sigmoid_output_0"],
+        )
+        check_ret(ret, "Load ONNX")
 
-    # 4. 导出 RKNN 模型
-    ret = rknn.export_rknn("models/yolov5_face_raw_reg.rknn")
-    check_ret(ret, "RKNN 导出")
+        # 3. INT8 MMSE 量化
+        ret = rknn.build(do_quantization=True, dataset=DATASET_PATH)
+        check_ret(ret, "Build")
 
-    print("量化成功!")
+        # 4. 导出 RKNN 模型
+        ret = rknn.export_rknn(RKNN_PATH)
+        check_ret(ret, "Export RKNN")
 
-finally:
-    rknn.release()
+        # 5. 查看模型大小
+        model_size = Path(RKNN_PATH).stat().st_size
 
-    # 清理日志中的 ANSI 颜色控制字符
-    log_path = Path("rknn_face_raw_reg_build.log")
+        print("\n========== 导出成功 ==========")
+        print(f"模型路径: {RKNN_PATH}")
+        print(f"模型大小: {model_size / 1024 / 1024:.2f} MB")
 
-    if log_path.exists():
-        content = log_path.read_text(encoding="utf-8")
+    finally:
+        rknn.release()
 
-        content = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", content)
 
-        log_path.write_text(content, encoding="utf-8")
+if __name__ == "__main__":
+    main()

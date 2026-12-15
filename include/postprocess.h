@@ -15,6 +15,19 @@ struct Detection
     float y2;
     float score;
 };
+
+vector<float> dfl_decode(
+    const vector<float> &reg_output,
+    size_t num_boxes,
+    int reg_max 
+);
+
+
+vector<size_t> filter_indices(
+    const vector<float> &scores,
+    float score_threshold
+);
+
 // 置信度与坐标格式转换
 vector<Detection> filter_boxes(
     /**
@@ -67,6 +80,8 @@ vector<Detection> postprocess(
     int original_w,
     int original_h,
     float conf_threshold = 0.25f,
-    float iou_threshold = 0.45f);
+    float iou_threshold = 0.45f,
+    const vector<size_t> *selected_indices = nullptr
+);
 
 #endif

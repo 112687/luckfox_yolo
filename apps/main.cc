@@ -392,7 +392,7 @@ int main(int argc, char **argv)
 
     // 默认 RKNN 模型路径
     string model_path =
-        "models/yolov5_face_split.rknn";
+        "models/yolov5_face_raw_reg_mmse.rknn";
 
     if (argc > 1)
     {

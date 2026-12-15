@@ -80,6 +80,8 @@ private:
     void init();
 
     // 上传位图
+    void acquire_canvas();
+    void clear_canvas();
     void upload_bitmap();
 
     // 绘制矩形框
@@ -156,7 +158,8 @@ private:
     bool dirty_ = false;
 
     // 全屏位图缓冲区
-    std::vector<uint32_t> pixels_;
+    uint32_t *canvas_pixels_ = nullptr;
+    std::size_t canvas_stride_ = 0; // pixels
 
     // 上一次检测框
     std::vector<Box> previous_boxes_;

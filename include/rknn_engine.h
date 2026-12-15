@@ -28,7 +28,10 @@ public:
     InferenceTime infer(const cv::Mat& image);
 
     //获取指定输出张量的反量化结果
-    vector<float> get_output(uint32_t index)const;
+    vector<float> get_output(
+    uint32_t index,
+    const vector<size_t> *indices = nullptr
+) const;
 
 
     // 获取输入张量内存（不转移内存所有权）
